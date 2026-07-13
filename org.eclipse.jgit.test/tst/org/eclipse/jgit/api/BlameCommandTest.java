@@ -662,6 +662,31 @@ public class BlameCommandTest extends RepositoryTestCase {
 	}
 
 	@Test
+	public void testIgnoreRevsFileEmptyPathDisablesBrokenConfig()
+			throws Exception {
+		try (Git git = new Git(db)) {
+			commitFile(git, join("first"));
+			RevCommit c2 = commitFile(git, join("first reformatted"));
+
+			FileBasedConfig config = db.getConfig();
+			config.setString(ConfigConstants.CONFIG_BLAME_SECTION, null,
+					ConfigConstants.CONFIG_KEY_IGNORE_REVS_FILE,
+					"does-not-exist");
+			config.save();
+
+			// The missing configured file fails the command...
+			BlameCommand broken = git.blame().setFilePath("file.txt");
+			assertThrows(JGitInternalException.class, () -> broken.call());
+
+			// ... but an empty path disables file-based ignoring
+			// entirely, so the command succeeds.
+			BlameResult lines = git.blame().setFilePath("file.txt")
+					.setIgnoreRevsFile("").call();
+			assertEquals(c2, lines.getSourceCommit(0));
+		}
+	}
+
+	@Test
 	public void testIgnoreRevsFileWithInvalidContent() throws Exception {
 		try (Git git = new Git(db)) {
 			commitFile(git, join("first"));

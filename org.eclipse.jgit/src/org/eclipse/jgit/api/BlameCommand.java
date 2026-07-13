@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.Set;
 
 import org.eclipse.jgit.annotations.Nullable;
@@ -176,9 +177,10 @@ public class BlameCommand extends GitCommand<BlameResult> {
 	 * Files named by the {@code blame.ignoreRevsFile} configuration option
 	 * are always processed first, an empty configuration value clearing
 	 * the revisions collected so far. A file set here is processed after
-	 * the configured ones; an empty string clears the configured
-	 * revisions without supplying another file, like C git's
-	 * {@code --ignore-revs-file=""}. If no file is configured or set
+	 * the configured ones. An empty string disables file-based ignoring
+	 * entirely, including configured files (stronger than C git's
+	 * {@code --ignore-revs-file=""}, which only clears revisions already
+	 * collected). If no file is configured or set
 	 * here, the conventional {@code .git-blame-ignore-revs} file in the
 	 * root of the working tree is used when present, as GitHub's blame
 	 * view does. Relative paths are resolved against the working tree
@@ -187,8 +189,8 @@ public class BlameCommand extends GitCommand<BlameResult> {
 	 *
 	 * @param path
 	 *            file to read ignored revisions from; an empty string to
-	 *            clear the revisions collected from the configured files;
-	 *            {@code null} to use only the configuration (default).
+	 *            disable file-based ignoring entirely; {@code null} to use
+	 *            only the configuration (default).
 	 * @return this command
 	 * @since 7.8
 	 */
@@ -269,9 +271,19 @@ public class BlameCommand extends GitCommand<BlameResult> {
 	}
 
 	private Set<ObjectId> getEffectiveIgnoreRevs() throws IOException {
-		Set<ObjectId> ignore = IgnoreRevsFile.resolve(repo,
-				ignoreRevsFilePath == null ? Collections.emptyList()
-						: Collections.singletonList(ignoreRevsFilePath));
+		Set<ObjectId> ignore;
+		if (ignoreRevsFilePath != null && ignoreRevsFilePath.isEmpty()) {
+			// Do not read any ignore-revs files, not even configured
+			// ones: unlike C git's --ignore-revs-file="", which merely
+			// clears revisions already collected, this API contract lets
+			// callers disable file-based ignoring even when a configured
+			// file is missing or broken.
+			ignore = new HashSet<>();
+		} else {
+			ignore = IgnoreRevsFile.resolve(repo,
+					ignoreRevsFilePath == null ? Collections.emptyList()
+							: Collections.singletonList(ignoreRevsFilePath));
+		}
 		if (ignoreRevs != null) {
 			ignore.addAll(ignoreRevs);
 		}
