@@ -23,14 +23,17 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import org.eclipse.jgit.api.errors.NoHeadException;
 import org.eclipse.jgit.blame.BlameGenerator;
 import org.eclipse.jgit.blame.BlameResult;
+import org.eclipse.jgit.blame.IgnoreRevsFile;
 import org.eclipse.jgit.diff.RawText;
 import org.eclipse.jgit.diff.RawTextComparator;
 import org.eclipse.jgit.errors.NoWorkTreeException;
+import org.eclipse.jgit.errors.RevisionSyntaxException;
 import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.ObjectReader;
@@ -79,6 +82,12 @@ class Blame extends TextBuiltin {
 
 	@Option(name = "-L", metaVar = "metaVar_blameL", usage = "usage_blameRange")
 	private String rangeString;
+
+	@Option(name = "--ignore-rev", metaVar = "metaVar_commitish", usage = "usage_blameIgnoreRev")
+	private List<String> ignoreRevs = new ArrayList<>();
+
+	@Option(name = "--ignore-revs-file", metaVar = "metaVar_file", usage = "usage_blameIgnoreRevsFile")
+	private List<String> ignoreRevsFiles = new ArrayList<>();
 
 	@Option(name = "--reverse", metaVar = "metaVar_blameReverse", usage = "usage_blameReverse")
 	private List<RevCommit> reverseRange = new ArrayList<>(2);
@@ -134,6 +143,27 @@ class Blame extends TextBuiltin {
 				BlameGenerator generator = new BlameGenerator(db, file)) {
 			RevFlag scanned = generator.newFlag("SCANNED"); //$NON-NLS-1$
 			generator.setTextComparator(comparator);
+
+			Set<ObjectId> ignore = IgnoreRevsFile.resolve(db,
+					ignoreRevsFiles);
+			for (String name : ignoreRevs) {
+				// Resolve exactly one commit, rejecting rev-set syntax
+				// such as ^rev or ranges, like C git.
+				ObjectId id;
+				try {
+					id = db.resolve(name + "^{commit}"); //$NON-NLS-1$
+				} catch (IOException | RevisionSyntaxException e) {
+					id = null;
+				}
+				if (id == null) {
+					throw die(MessageFormat.format(
+							CLIText.get().cannotResolve, name));
+				}
+				ignore.add(id);
+			}
+			if (!ignore.isEmpty()) {
+				generator.setIgnoreRevs(ignore);
+			}
 
 			if (!reverseRange.isEmpty()) {
 				RevCommit rangeStart = null;
