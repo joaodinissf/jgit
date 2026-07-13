@@ -12,12 +12,15 @@ package org.eclipse.jgit.api;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.io.File;
+import java.util.Collections;
 
 import org.eclipse.jgit.api.MergeCommand.FastForwardMode;
 import org.eclipse.jgit.api.ResetCommand.ResetType;
+import org.eclipse.jgit.api.errors.JGitInternalException;
 import org.eclipse.jgit.blame.BlameResult;
 import org.eclipse.jgit.diff.RawTextComparator;
 import org.eclipse.jgit.junit.RepositoryTestCase;
@@ -558,6 +561,93 @@ public class BlameCommandTest extends RepositoryTestCase {
 			assertEquals(c2, lines.getSourceCommit(1));
 			assertEquals(c3, lines.getSourceCommit(2));
 		}
+	}
+
+	@Test
+	public void testIgnoreRevs() throws Exception {
+		try (Git git = new Git(db)) {
+			RevCommit c1 = commitFile(git, join("first", "second"));
+			RevCommit c2 = commitFile(git, join("  first", "  second"));
+
+			BlameResult lines = git.blame().setFilePath("file.txt")
+					.setIgnoreRevs(Collections.singleton(c2)).call();
+			assertEquals(c1, lines.getSourceCommit(0));
+			assertEquals(c1, lines.getSourceCommit(1));
+
+			lines = git.blame().setFilePath("file.txt").addIgnoreRev(c2)
+					.call();
+			assertEquals(c1, lines.getSourceCommit(0));
+
+			lines = git.blame().setFilePath("file.txt").call();
+			assertEquals(c2, lines.getSourceCommit(0));
+		}
+	}
+
+	@Test
+	public void testIgnoreRevsFileFromConfig() throws Exception {
+		try (Git git = new Git(db)) {
+			RevCommit c1 = commitFile(git, join("first"));
+			RevCommit c2 = commitFile(git, join("first reformatted"));
+
+			writeTrashFile(".git-blame-ignore-revs",
+					"# reformats\n" + c2.name() + "\n");
+			FileBasedConfig config = db.getConfig();
+			config.setString(ConfigConstants.CONFIG_BLAME_SECTION, null,
+					ConfigConstants.CONFIG_KEY_IGNORE_REVS_FILE,
+					".git-blame-ignore-revs");
+			config.save();
+
+			BlameResult lines = git.blame().setFilePath("file.txt").call();
+			assertEquals(c1, lines.getSourceCommit(0));
+
+			// An empty path clears the configured revisions.
+			lines = git.blame().setFilePath("file.txt").setIgnoreRevsFile("")
+					.call();
+			assertEquals(c2, lines.getSourceCommit(0));
+		}
+	}
+
+	@Test
+	public void testIgnoreRevsFileAddsToConfig() throws Exception {
+		try (Git git = new Git(db)) {
+			RevCommit c1 = commitFile(git, join("one", "two"));
+			RevCommit c2 = commitFile(git, join("one 2", "two"));
+			RevCommit c3 = commitFile(git, join("one 2", "two 3"));
+
+			writeTrashFile("configured-revs", c2.name() + "\n");
+			writeTrashFile("explicit-revs", c3.name() + "\n");
+			FileBasedConfig config = db.getConfig();
+			config.setString(ConfigConstants.CONFIG_BLAME_SECTION, null,
+					ConfigConstants.CONFIG_KEY_IGNORE_REVS_FILE,
+					"configured-revs");
+			config.save();
+
+			// The explicit file is processed after the configured one;
+			// both commits are ignored.
+			BlameResult lines = git.blame().setFilePath("file.txt")
+					.setIgnoreRevsFile("explicit-revs").call();
+			assertEquals(c1, lines.getSourceCommit(0));
+			assertEquals(c1, lines.getSourceCommit(1));
+		}
+	}
+
+	@Test
+	public void testIgnoreRevsFileWithInvalidContent() throws Exception {
+		try (Git git = new Git(db)) {
+			commitFile(git, join("first"));
+			commitFile(git, join("first reformatted"));
+
+			writeTrashFile("bad-revs", "not-a-sha\n");
+			BlameCommand command = git.blame().setFilePath("file.txt")
+					.setIgnoreRevsFile("bad-revs");
+			assertThrows(JGitInternalException.class, () -> command.call());
+		}
+	}
+
+	private RevCommit commitFile(Git git, String content) throws Exception {
+		writeTrashFile("file.txt", content);
+		git.add().addFilepattern("file.txt").call();
+		return git.commit().setMessage("commit").call();
 	}
 
 }
