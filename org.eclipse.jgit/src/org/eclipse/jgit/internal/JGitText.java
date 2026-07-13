@@ -157,6 +157,7 @@ public class JGitText extends TranslationBundle {
 	/***/ public String cannotReadByte;
 	/***/ public String cannotReadCommit;
 	/***/ public String cannotReadFile;
+	/***/ public String cannotReadIgnoreRevsFile;
 	/***/ public String cannotReadHEAD;
 	/***/ public String cannotReadIndex;
 	/***/ public String cannotReadObject;
@@ -465,6 +466,7 @@ public class JGitText extends TranslationBundle {
 	/***/ public String invalidId0;
 	/***/ public String invalidIdLength;
 	/***/ public String invalidIgnoreParamSubmodule;
+	/***/ public String invalidIgnoreRevsFileEntry;
 	/***/ public String invalidIgnoreRule;
 	/***/ public String invalidIntegerValue;
 	/***/ public String invalidKey;

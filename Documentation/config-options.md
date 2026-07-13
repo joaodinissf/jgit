@@ -15,6 +15,12 @@ For details on native git options see also the official [git config documentatio
 |---------|---------|------------|-------------|
 | `commitGraph.readChangedPaths` | `false` | &#x2705; | Whether to use the changed-path Bloom filters in the commit-graph file (if it exists, and they are present). |
 
+## __blame__ options
+
+|  option | default | git option | description |
+|---------|---------|------------|-------------|
+| `blame.ignoreRevsFile` | | &#x2705; | Ignore revisions listed in the file, one unabbreviated object name per line, in blame. Whitespace and comments beginning with `#` are ignored. The option may be repeated; an empty file name clears the list of revisions collected so far. Relative file names are resolved against the root of the working tree. |
+
 ## __core__ options
 
 |  option | default | git option | description |

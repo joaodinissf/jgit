@@ -22,6 +22,13 @@ public final class ConfigConstants {
 	/** The "core" section */
 	public static final String CONFIG_CORE_SECTION = "core";
 
+	/**
+	 * The "blame" section
+	 *
+	 * @since 7.8
+	 */
+	public static final String CONFIG_BLAME_SECTION = "blame";
+
 	/** The "branch" section */
 	public static final String CONFIG_BRANCH_SECTION = "branch";
 
@@ -338,6 +345,13 @@ public final class ConfigConstants {
 	 * @since 3.7
 	 */
 	public static final String CONFIG_KEY_ATTRIBUTESFILE = "attributesfile";
+
+	/**
+	 * The "ignoreRevsFile" key within the "blame" section
+	 *
+	 * @since 7.8
+	 */
+	public static final String CONFIG_KEY_IGNORE_REVS_FILE = "ignoreRevsFile";
 
 	/** The "filemode" key */
 	public static final String CONFIG_KEY_FILEMODE = "filemode";
