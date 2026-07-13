@@ -20,7 +20,9 @@ import java.text.MessageFormat;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import org.eclipse.jgit.annotations.Nullable;
 import org.eclipse.jgit.api.errors.NoHeadException;
@@ -122,6 +124,9 @@ public class BlameGenerator implements AutoCloseable {
 	private RawTextComparator textComparator = RawTextComparator.DEFAULT;
 
 	private RenameDetector renameDetector;
+
+	/** Commits whose changes are ignored when assigning blame. */
+	private Set<ObjectId> ignoreRevs = Collections.emptySet();
 
 	/** Potential candidates, sorted by commit time descending. */
 	private Candidate queue;
@@ -302,6 +307,44 @@ public class BlameGenerator implements AutoCloseable {
 	 */
 	public void setUseCache(boolean useCache) {
 		this.useCache = useCache;
+	}
+
+	/**
+	 * Set commits whose changes should be ignored when assigning blame.
+	 * <p>
+	 * Lines changed by an ignored commit are attributed to the previous
+	 * revision that touched them, as if the ignored commit's edit had not
+	 * happened. Matching of lines across an ignored commit is positional
+	 * within each changed region of the diff: result lines that have no
+	 * corresponding line in the ignored commit's parent (lines the ignored
+	 * commit purely inserted, including lines a merge commit introduced
+	 * that exist in none of its parents) cannot be reassigned and remain
+	 * blamed on the ignored commit. Commits at the file's creation point
+	 * and root commits are always blamed, as there is no earlier revision
+	 * to pass blame to. This setting has no effect on reverse blame.
+	 * <p>
+	 * Setting a non-empty collection disables the blame cache for this
+	 * generator, since cached results do not reflect ignored commits.
+	 *
+	 * @param revs
+	 *            commits to ignore; may be {@code null} or empty to ignore
+	 *            nothing.
+	 * @return {@code this}
+	 * @since 7.8
+	 */
+	public BlameGenerator setIgnoreRevs(
+			@Nullable Collection<? extends AnyObjectId> revs) {
+		if (revs == null || revs.isEmpty()) {
+			ignoreRevs = Collections.emptySet();
+		} else {
+			Set<ObjectId> ids = new HashSet<>();
+			for (AnyObjectId id : revs) {
+				ids.add(id.copy());
+			}
+			ignoreRevs = ids;
+			useCache = false;
+		}
+		return this;
 	}
 
 	/**
@@ -758,7 +801,7 @@ public class BlameGenerator implements AutoCloseable {
 
 	@Nullable
 	private Candidate blameFromCache(Candidate n) throws IOException {
-		if (blameCache == null || !useCache) {
+		if (blameCache == null || !useCache || !ignoreRevs.isEmpty()) {
 			return null;
 		}
 
@@ -852,6 +895,13 @@ public class BlameGenerator implements AutoCloseable {
 		}
 
 		parent.takeBlame(editList, source);
+		if (source.regionList != null && isIgnored(source)) {
+			// The source commit is ignored. Pass as much of its blame as
+			// the diff permits back onto the parent, so the search
+			// continues past the ignored commit. Lines the parent never
+			// contained remain on the source.
+			parent.takeBlameFromIgnored(editList, source);
+		}
 		if (parent.regionList != null)
 			push(parent);
 		if (source.regionList != null) {
@@ -860,6 +910,11 @@ public class BlameGenerator implements AutoCloseable {
 			return result(source);
 		}
 		return false;
+	}
+
+	private boolean isIgnored(Candidate c) {
+		return c.sourceCommit != null && !(c instanceof ReverseCandidate)
+				&& ignoreRevs.contains(c.sourceCommit);
 	}
 
 	private boolean processMerge(Candidate n) throws IOException {

@@ -13,11 +13,16 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
+
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.blame.BlameGenerator;
 import org.eclipse.jgit.blame.BlameResult;
 import org.eclipse.jgit.junit.RepositoryTestCase;
 import org.eclipse.jgit.lib.Constants;
+import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.revwalk.RevCommit;
 import org.junit.Test;
 
@@ -165,6 +170,205 @@ public class BlameGeneratorTest extends RepositoryTestCase {
 
 				assertFalse(generator.next());
 			}
+		}
+	}
+
+	@Test
+	public void testIgnoreReformatCommit() throws Exception {
+		try (Git git = new Git(db)) {
+			String[] content1 = new String[] { "first", "second", "third" };
+			writeTrashFile(FILE, join(content1));
+			git.add().addFilepattern(FILE).call();
+			RevCommit c1 = git.commit().setMessage("create file").call();
+
+			String[] content2 = new String[] { "  first", "  second",
+					"  third" };
+			writeTrashFile(FILE, join(content2));
+			git.add().addFilepattern(FILE).call();
+			RevCommit c2 = git.commit().setMessage("reformat").call();
+
+			// Without ignoring, the reformat commit is blamed for all lines.
+			try (BlameGenerator generator = new BlameGenerator(db, FILE)) {
+				generator.push(null, db.resolve(Constants.HEAD));
+				assertTrue(generator.next());
+				assertEquals(c2, generator.getSourceCommit());
+				assertEquals(3, generator.getRegionLength());
+				assertFalse(generator.next());
+			}
+
+			// Ignoring the reformat blames its parent for all lines.
+			try (BlameGenerator generator = new BlameGenerator(db, FILE)) {
+				generator.setIgnoreRevs(Collections.singleton(c2));
+				generator.push(null, db.resolve(Constants.HEAD));
+				assertTrue(generator.next());
+				assertEquals(c1, generator.getSourceCommit());
+				assertEquals(3, generator.getRegionLength());
+				assertEquals(0, generator.getResultStart());
+				assertEquals(3, generator.getResultEnd());
+				assertEquals(0, generator.getSourceStart());
+				assertEquals(3, generator.getSourceEnd());
+				assertFalse(generator.next());
+			}
+		}
+	}
+
+	@Test
+	public void testIgnoredCommitKeepsBlameForInsertedLines()
+			throws Exception {
+		try (Git git = new Git(db)) {
+			writeTrashFile(FILE, join("first", "second"));
+			git.add().addFilepattern(FILE).call();
+			RevCommit c1 = git.commit().setMessage("create file").call();
+
+			writeTrashFile(FILE, join("first", "middle", "second"));
+			git.add().addFilepattern(FILE).call();
+			RevCommit c2 = git.commit().setMessage("insert line").call();
+
+			BlameResult lines = blame(Collections.singleton(c2));
+			// The parent never contained the inserted line; it stays
+			// blamed on the ignored commit.
+			assertEquals(c1, lines.getSourceCommit(0));
+			assertEquals(c2, lines.getSourceCommit(1));
+			assertEquals(c1, lines.getSourceCommit(2));
+		}
+	}
+
+	@Test
+	public void testIgnoredCommitLineShift() throws Exception {
+		// Documents the exact-diff limitation of ignore-revs: lines are
+		// matched positionally inside each changed region, without the
+		// fuzzy matching C git applies. Here the ignored commit rewrites
+		// a 2-line region into 3 lines: the first two result lines map
+		// positionally onto the parent's lines, the third has no parent
+		// line and stays blamed on the ignored commit. A fuzzy matcher
+		// (planned follow-up) could map differently.
+		try (Git git = new Git(db)) {
+			writeTrashFile(FILE, join("alpha", "beta"));
+			git.add().addFilepattern(FILE).call();
+			RevCommit c1 = git.commit().setMessage("create file").call();
+
+			writeTrashFile(FILE, join("alpha2", "beta2", "gamma"));
+			git.add().addFilepattern(FILE).call();
+			RevCommit c2 = git.commit().setMessage("rewrite region").call();
+
+			BlameResult lines = blame(Collections.singleton(c2));
+			assertEquals(c1, lines.getSourceCommit(0));
+			assertEquals(c1, lines.getSourceCommit(1));
+			assertEquals(c2, lines.getSourceCommit(2));
+		}
+	}
+
+	@Test
+	public void testIgnoreConsecutiveCommits() throws Exception {
+		try (Git git = new Git(db)) {
+			writeTrashFile(FILE, join("one"));
+			git.add().addFilepattern(FILE).call();
+			RevCommit c1 = git.commit().setMessage("create file").call();
+
+			writeTrashFile(FILE, join("two"));
+			git.add().addFilepattern(FILE).call();
+			RevCommit c2 = git.commit().setMessage("first rewrite").call();
+
+			writeTrashFile(FILE, join("three"));
+			git.add().addFilepattern(FILE).call();
+			RevCommit c3 = git.commit().setMessage("second rewrite").call();
+
+			Set<RevCommit> ignored = new HashSet<>();
+			ignored.add(c2);
+			ignored.add(c3);
+			BlameResult lines = blame(ignored);
+			// Blame cascades through both ignored commits to the first
+			// non-ignored ancestor.
+			assertEquals(c1, lines.getSourceCommit(0));
+		}
+	}
+
+	@Test
+	public void testIgnoredRootCommitIsStillBlamed() throws Exception {
+		try (Git git = new Git(db)) {
+			writeTrashFile(FILE, join("first"));
+			git.add().addFilepattern(FILE).call();
+			RevCommit c1 = git.commit().setMessage("create file").call();
+
+			BlameResult lines = blame(Collections.singleton(c1));
+			// There is no earlier revision to pass blame to.
+			assertEquals(c1, lines.getSourceCommit(0));
+		}
+	}
+
+	@Test
+	public void testIgnoredMergeKeepsBlameForMergeOnlyLines()
+			throws Exception {
+		try (Git git = new Git(db)) {
+			writeTrashFile(FILE, join("base"));
+			git.add().addFilepattern(FILE).call();
+			RevCommit c1 = git.commit().setMessage("create file").call();
+
+			git.checkout().setCreateBranch(true).setName("side").call();
+			writeTrashFile(FILE, join("side", "base"));
+			git.add().addFilepattern(FILE).call();
+			RevCommit c2 = git.commit().setMessage("side change").call();
+
+			git.checkout().setName("master").call();
+			writeTrashFile(FILE, join("base", "main"));
+			git.add().addFilepattern(FILE).call();
+			RevCommit c3 = git.commit().setMessage("main change").call();
+
+			git.merge().include(c2).setCommit(false).call();
+			// Resolve with content containing a line from each side plus
+			// a line that exists in neither parent.
+			writeTrashFile(FILE, join("side", "base", "main", "merged"));
+			git.add().addFilepattern(FILE).call();
+			RevCommit m = git.commit().setMessage("merge").call();
+			assertEquals(2, m.getParentCount());
+
+			BlameResult lines = blame(Collections.singleton(m));
+			assertEquals(c2, lines.getSourceCommit(0));
+			assertEquals(c1, lines.getSourceCommit(1));
+			assertEquals(c3, lines.getSourceCommit(2));
+			// The merge-only line exists in neither parent and stays
+			// blamed on the ignored merge.
+			assertEquals(m, lines.getSourceCommit(3));
+		}
+	}
+
+	@Test
+	public void testIgnoredCommitWithRename() throws Exception {
+		try (Git git = new Git(db)) {
+			writeTrashFile(FILE, join("a", "b", "c", "d", "e"));
+			git.add().addFilepattern(FILE).call();
+			RevCommit c1 = git.commit().setMessage("create file").call();
+
+			// Rename and modify one line in the same, ignored commit.
+			writeTrashFile("renamed.txt", join("a", "b2", "c", "d", "e"));
+			deleteTrashFile(FILE);
+			git.add().addFilepattern(".").setUpdate(false).call();
+			git.rm().addFilepattern(FILE).call();
+			RevCommit c2 = git.commit().setMessage("rename and modify")
+					.call();
+
+			try (BlameGenerator generator = new BlameGenerator(db,
+					"renamed.txt")) {
+				generator.setIgnoreRevs(Collections.singleton(c2));
+				generator.push(null, db.resolve(Constants.HEAD));
+				BlameResult lines = BlameResult.create(generator);
+				lines.computeAll();
+				for (int i = 0; i < 5; i++) {
+					assertEquals(c1, lines.getSourceCommit(i));
+					assertEquals(FILE, lines.getSourcePath(i));
+				}
+			}
+		}
+	}
+
+	private BlameResult blame(Set<? extends ObjectId> ignoreRevs)
+			throws Exception {
+		try (BlameGenerator generator = new BlameGenerator(db, FILE)) {
+			generator.setIgnoreRevs(ignoreRevs);
+			generator.push(null, db.resolve(Constants.HEAD));
+			BlameResult lines = BlameResult.create(generator);
+			lines.computeAll();
+			return lines;
 		}
 	}
 
