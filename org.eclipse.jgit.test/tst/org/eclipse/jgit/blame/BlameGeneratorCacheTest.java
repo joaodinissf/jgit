@@ -395,6 +395,57 @@ public class BlameGeneratorCacheTest extends RepositoryTestCase {
 		assertCacheUsage(c3, blameAndCache(c1, OTHER), false, 3);
 	}
 
+	@Test
+	public void blame_ignoreRevs_bypassesCache() throws Exception {
+		RevCommit c1, c2;
+		try (TestRepository<FileRepository> r = new TestRepository<>(db)) {
+			c1 = commit(r, lines("L1C1", "L2C1", "L3C1"));
+			c2 = commit(r, lines("L1C2", "L2C2", "L3C2"), c1);
+		}
+
+		// Cached blame of c2 attributes all lines to c2. With c2 ignored
+		// the cache must be bypassed, so blame walks to c1.
+		InMemoryBlameCache c2Cached = blameAndCache(c2, FILE);
+		try (BlameGenerator gen = new BlameGenerator(db, FILE, c2Cached)) {
+			gen.setIgnoreRevs(Collections.singleton(c2));
+			gen.push(null, db.parseCommit(c2));
+			List<EmittedRegion> regions = consume(gen);
+			assertEquals(false, gen.getStats().isCacheHit());
+			assertRegionsEquals(
+					Arrays.asList(new EmittedRegion(c1, 0, 3)), regions);
+		}
+
+		// Without ignoring, the same cache is used.
+		try (BlameGenerator gen = new BlameGenerator(db, FILE, c2Cached)) {
+			gen.push(null, db.parseCommit(c2));
+			consume(gen);
+			assertEquals(true, gen.getStats().isCacheHit());
+		}
+	}
+
+	@Test
+	public void blame_ignoreRevs_bypassesCache_evenWhenForced()
+			throws Exception {
+		RevCommit c1, c2;
+		try (TestRepository<FileRepository> r = new TestRepository<>(db)) {
+			c1 = commit(r, lines("L1C1", "L2C1", "L3C1"));
+			c2 = commit(r, lines("L1C2", "L2C2", "L3C2"), c1);
+		}
+
+		// Re-enabling the cache after setting an ignore set must not
+		// reintroduce cached attributions that ignore nothing.
+		InMemoryBlameCache c2Cached = blameAndCache(c2, FILE);
+		try (BlameGenerator gen = new BlameGenerator(db, FILE, c2Cached)) {
+			gen.setIgnoreRevs(Collections.singleton(c2));
+			gen.setUseCache(true);
+			gen.push(null, db.parseCommit(c2));
+			List<EmittedRegion> regions = consume(gen);
+			assertEquals(false, gen.getStats().isCacheHit());
+			assertRegionsEquals(
+					Arrays.asList(new EmittedRegion(c1, 0, 3)), regions);
+		}
+	}
+
 	private void assertRegions(RevCommit commit, InMemoryBlameCache cache,
 			List<EmittedRegion> expectedRegions, int resultLineCount)
 			throws IOException {

@@ -20,7 +20,9 @@ import java.text.MessageFormat;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import org.eclipse.jgit.annotations.Nullable;
 import org.eclipse.jgit.api.errors.NoHeadException;
@@ -122,6 +124,9 @@ public class BlameGenerator implements AutoCloseable {
 	private RawTextComparator textComparator = RawTextComparator.DEFAULT;
 
 	private RenameDetector renameDetector;
+
+	/** Commits whose changes are ignored when assigning blame. */
+	private Set<ObjectId> ignoreRevs = Collections.emptySet();
 
 	/** Potential candidates, sorted by commit time descending. */
 	private Candidate queue;
@@ -294,7 +299,8 @@ public class BlameGenerator implements AutoCloseable {
 	 * <p>
 	 * If caller need source line numbers, the generator cannot use the cache
 	 * (source lines are not there). Use this method to disable the cache in
-	 * that case.
+	 * that case. The cache is also not consulted while revisions are
+	 * ignored, see {@link #setIgnoreRevs(Collection)}.
 	 *
 	 * @param useCache
 	 *            should this generator use the cache.
@@ -302,6 +308,47 @@ public class BlameGenerator implements AutoCloseable {
 	 */
 	public void setUseCache(boolean useCache) {
 		this.useCache = useCache;
+	}
+
+	/**
+	 * Set commits whose changes should be ignored when assigning blame.
+	 * <p>
+	 * Lines changed by an ignored commit are attributed to the previous
+	 * revision that touched them, as if the ignored commit's edit had not
+	 * happened. Matching of lines across an ignored commit is positional
+	 * within each changed region of the diff: result lines with no
+	 * positional counterpart in the ignored commit's parent (lines the
+	 * commit purely inserted, or, for an ignored merge, lines no parent's
+	 * diff covers positionally) cannot be reassigned and remain blamed on
+	 * the ignored commit. A rewritten line is attributed to the line it
+	 * replaced even when the contents are unrelated; C git's fingerprint
+	 * heuristic may instead keep such lines on the ignored commit. For an
+	 * ignored merge, each parent takes its exact matches before any
+	 * remaining lines are reassigned. Commits at the file's creation point
+	 * and root commits are always blamed, as there is no earlier revision
+	 * to pass blame to. This setting has no effect on reverse blame.
+	 * <p>
+	 * While the collection is non-empty, the blame cache is not consulted,
+	 * since cached results do not reflect ignored commits.
+	 *
+	 * @param revs
+	 *            commits to ignore; may be {@code null} or empty to ignore
+	 *            nothing.
+	 * @return {@code this}
+	 * @since 7.8
+	 */
+	public BlameGenerator setIgnoreRevs(
+			@Nullable Collection<? extends AnyObjectId> revs) {
+		if (revs == null || revs.isEmpty()) {
+			ignoreRevs = Collections.emptySet();
+		} else {
+			Set<ObjectId> ids = new HashSet<>();
+			for (AnyObjectId id : revs) {
+				ids.add(id.copy());
+			}
+			ignoreRevs = ids;
+		}
+		return this;
 	}
 
 	/**
@@ -758,7 +805,7 @@ public class BlameGenerator implements AutoCloseable {
 
 	@Nullable
 	private Candidate blameFromCache(Candidate n) throws IOException {
-		if (blameCache == null || !useCache) {
+		if (blameCache == null || !useCache || !ignoreRevs.isEmpty()) {
 			return null;
 		}
 
@@ -852,6 +899,13 @@ public class BlameGenerator implements AutoCloseable {
 		}
 
 		parent.takeBlame(editList, source);
+		if (source.regionList != null && isIgnored(source)) {
+			// The source commit is ignored. Pass as much of its blame as
+			// the diff permits back onto the parent, so the search
+			// continues past the ignored commit. Lines the parent never
+			// contained remain on the source.
+			parent.takeBlameFromIgnored(editList, source);
+		}
 		if (parent.regionList != null)
 			push(parent);
 		if (source.regionList != null) {
@@ -860,6 +914,27 @@ public class BlameGenerator implements AutoCloseable {
 			return result(source);
 		}
 		return false;
+	}
+
+	/** A merge parent's candidate paired with its diff against the merge. */
+	private static final class ParentDiff {
+		final Candidate candidate;
+
+		final EditList editList;
+
+		ParentDiff(Candidate candidate, EditList editList) {
+			this.candidate = candidate;
+			this.editList = editList;
+		}
+	}
+
+	private boolean isIgnored(Candidate c) {
+		// Reverse blame is excluded: ignoring has no defined meaning when
+		// walking towards descendants, matching C git and the documented
+		// contract of setIgnoreRevs. Blob and head candidates have no
+		// commit and are never ignored.
+		return c.sourceCommit != null && !(c instanceof ReverseCandidate)
+				&& ignoreRevs.contains(c.sourceCommit);
 	}
 
 	private boolean processMerge(Candidate n) throws IOException {
@@ -912,8 +987,12 @@ public class BlameGenerator implements AutoCloseable {
 			}
 		}
 
-		// Construct the candidate for each parent.
+		// Construct the candidate for each parent. When the merge is
+		// ignored, remember each parent's candidate and edit list so a
+		// second pass can carry the merge's residual blame back onto them
+		// after every parent has taken its exact matches.
 		Candidate[] parents = new Candidate[pCnt];
+		ParentDiff[] pDiffs = isIgnored(n) ? new ParentDiff[pCnt] : null;
 		for (int pIdx = 0; pIdx < pCnt; pIdx++) {
 			RevCommit parent = n.getParent(pIdx);
 
@@ -958,6 +1037,9 @@ public class BlameGenerator implements AutoCloseable {
 			}
 
 			p.takeBlame(editList, n);
+			if (pDiffs != null) {
+				pDiffs[pIdx] = new ParentDiff(p, editList);
+			}
 
 			// Only remember this parent candidate if there is at least
 			// one region that was blamed on the parent.
@@ -973,6 +1055,25 @@ public class BlameGenerator implements AutoCloseable {
 				}
 
 				parents[pIdx] = p;
+			}
+		}
+
+		if (pDiffs != null && n.regionList != null) {
+			// The merge commit is ignored. Every parent has taken its
+			// exact matches above; pass as much of the remaining,
+			// merge-introduced blame as the diffs permit back onto the
+			// parents, trying each in order. Lines no parent's diff
+			// covers remain on the merge.
+			for (int pIdx = 0; pIdx < pCnt
+					&& n.regionList != null; pIdx++) {
+				ParentDiff d = pDiffs[pIdx];
+				if (d == null) {
+					continue;
+				}
+				d.candidate.takeBlameFromIgnored(d.editList, n);
+				if (d.candidate.regionList != null) {
+					parents[pIdx] = d.candidate;
+				}
 			}
 		}
 

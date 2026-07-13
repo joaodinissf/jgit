@@ -152,6 +152,102 @@ class Candidate {
 		blame(editList, this, child);
 	}
 
+	/**
+	 * Take blame for regions retained by an ignored child candidate.
+	 * <p>
+	 * Must be invoked only directly after
+	 * {@link #takeBlame(EditList, Candidate)}, with the same edit list: the
+	 * child's retained regions are assumed to lie within the edits' B
+	 * ranges, which that call establishes. Used when the child's commit is
+	 * ignored. Regions the diff attributed to the child are
+	 * remapped positionally into this candidate's blob coordinates, inside
+	 * the edit that produced them, so the history search continues past the
+	 * ignored commit. Result lines with no corresponding line in this
+	 * candidate's blob (pure insertions by the child) stay on the child.
+	 *
+	 * @param editList
+	 *            the edit list used by the preceding takeBlame.
+	 * @param child
+	 *            the ignored child candidate.
+	 */
+	void takeBlameFromIgnored(EditList editList, Candidate child) {
+		Region r = child.clearRegionList();
+		RegionList carried = new RegionList();
+		RegionList kept = new RegionList();
+		int eIdx = 0;
+
+		while (r != null) {
+			Region next = r.next;
+			r.next = null;
+
+			// Regions retained by the child lie inside the B range of
+			// exactly one edit. Both sequences ascend in source order,
+			// so a single forward scan locates the edit. Defensively,
+			// a region not covered by any edit cannot be remapped and
+			// stays on the child.
+			while (eIdx < editList.size()
+					&& editList.get(eIdx).getEndB() <= r.sourceStart) {
+				eIdx++;
+			}
+
+			if (eIdx == editList.size()
+					|| editList.get(eIdx).getBeginB() > r.sourceStart) {
+				kept.append(r);
+			} else {
+				Edit e = editList.get(eIdx);
+				int lenA = e.getEndA() - e.getBeginA();
+				int offset = r.sourceStart - e.getBeginB();
+				if (offset >= lenA) {
+					// The parent has no line at this position of the
+					// edit; the child inserted the region. Blame stays
+					// on the child.
+					kept.append(r);
+				} else {
+					int newStart = e.getBeginA() + offset;
+					int avail = e.getEndA() - newStart;
+					if (r.length > avail) {
+						// Only part of the region fits the parent's side
+						// of the edit; the excess stays blamed on the
+						// child.
+						carried.append(r.splitFirst(newStart, avail));
+						r.slideAndShrink(avail);
+						kept.append(r);
+					} else {
+						r.sourceStart = newStart;
+						carried.append(r);
+					}
+				}
+			}
+			r = next;
+		}
+
+		child.regionList = kept.head;
+		if (carried.head != null) {
+			if (regionList == null) {
+				regionList = carried.head;
+			} else {
+				mergeRegionList(carried.head);
+			}
+		}
+	}
+
+	/** Builds a region list by appending in order, tracking the tail. */
+	private static final class RegionList {
+		Region head;
+
+		private Region tail;
+
+		void append(Region n) {
+			if (tail == null) {
+				head = n;
+			} else {
+				tail.next = n;
+			}
+			tail = n;
+			n.next = null;
+		}
+	}
+
 	private static void blame(EditList editList, Candidate a, Candidate b) {
 		Region r = b.clearRegionList();
 		Region aTail = null;
@@ -275,11 +371,14 @@ class Candidate {
 	}
 
 	void mergeRegions(Candidate other) {
+		mergeRegionList(other.clearRegionList());
+	}
+
+	private void mergeRegionList(Region b) {
 		// regionList is always sorted by resultStart. Merge join two
 		// linked lists, preserving the ordering. Combine neighboring
 		// regions to reduce the number of results seen by callers.
 		Region a = clearRegionList();
-		Region b = other.clearRegionList();
 		Region t = null;
 
 		while (a != null && b != null) {
