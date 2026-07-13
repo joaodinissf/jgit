@@ -9,20 +9,28 @@
  */
 package org.eclipse.jgit.api;
 
+import java.io.File;
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 
+import org.eclipse.jgit.annotations.Nullable;
 import org.eclipse.jgit.api.errors.GitAPIException;
 import org.eclipse.jgit.api.errors.JGitInternalException;
 import org.eclipse.jgit.blame.BlameGenerator;
 import org.eclipse.jgit.blame.BlameResult;
+import org.eclipse.jgit.blame.IgnoreRevsFile;
 import org.eclipse.jgit.diff.DiffAlgorithm;
 import org.eclipse.jgit.diff.RawTextComparator;
 import org.eclipse.jgit.lib.AnyObjectId;
+import org.eclipse.jgit.lib.ConfigConstants;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.Repository;
+import org.eclipse.jgit.util.FS;
 
 /**
  * Blame command for building a {@link org.eclipse.jgit.blame.BlameResult} for a
@@ -41,6 +49,10 @@ public class BlameCommand extends GitCommand<BlameResult> {
 	private Collection<ObjectId> reverseEndCommits;
 
 	private Boolean followFileRenames;
+
+	private Collection<ObjectId> ignoreRevs;
+
+	private String ignoreRevsFilePath;
 
 	/**
 	 * Constructor for BlameCommand
@@ -118,6 +130,77 @@ public class BlameCommand extends GitCommand<BlameResult> {
 	}
 
 	/**
+	 * Set revisions whose changes should be ignored when assigning blame.
+	 * <p>
+	 * Lines changed by an ignored revision are attributed to the previous
+	 * revision that touched them, matching C git's
+	 * {@code blame --ignore-rev}. See
+	 * {@link BlameGenerator#setIgnoreRevs(Collection)} for the exact
+	 * semantics. These revisions are ignored in addition to any listed in
+	 * the file named by the {@code blame.ignoreRevsFile} configuration
+	 * option or {@link #setIgnoreRevsFile(String)}.
+	 *
+	 * @param revs
+	 *            revisions to ignore; {@code null} or empty to ignore none.
+	 * @return this command
+	 * @since 7.8
+	 */
+	public BlameCommand setIgnoreRevs(
+			@Nullable Collection<? extends AnyObjectId> revs) {
+		if (revs == null) {
+			ignoreRevs = null;
+		} else {
+			ignoreRevs = new ArrayList<>();
+			for (AnyObjectId rev : revs) {
+				ignoreRevs.add(rev.toObjectId());
+			}
+		}
+		return this;
+	}
+
+	/**
+	 * Add a revision whose changes should be ignored when assigning blame.
+	 *
+	 * @param rev
+	 *            revision to ignore.
+	 * @return this command
+	 * @see #setIgnoreRevs(Collection)
+	 * @since 7.8
+	 */
+	public BlameCommand addIgnoreRev(AnyObjectId rev) {
+		if (ignoreRevs == null) {
+			ignoreRevs = new ArrayList<>();
+		}
+		ignoreRevs.add(rev.toObjectId());
+		return this;
+	}
+
+	/**
+	 * Set a file listing revisions to ignore when assigning blame.
+	 * <p>
+	 * Files named by the {@code blame.ignoreRevsFile} configuration option
+	 * are always processed first, an empty configuration value clearing
+	 * the revisions collected so far. A file set here is processed after
+	 * the configured ones; an empty string clears the configured
+	 * revisions without supplying another file, like C git's
+	 * {@code --ignore-revs-file=""}. Relative paths are resolved against
+	 * the working tree root. Each file must contain one full object id
+	 * per line; blank lines and lines starting with {@code '#'} are
+	 * ignored.
+	 *
+	 * @param path
+	 *            file to read ignored revisions from; an empty string to
+	 *            clear the revisions collected from the configured files;
+	 *            {@code null} to use only the configuration (default).
+	 * @return this command
+	 * @since 7.8
+	 */
+	public BlameCommand setIgnoreRevsFile(@Nullable String path) {
+		this.ignoreRevsFilePath = path;
+		return this;
+	}
+
+	/**
 	 * Configure the command to compute reverse blame (history of deletes).
 	 *
 	 * @param start
@@ -171,6 +254,9 @@ public class BlameCommand extends GitCommand<BlameResult> {
 				gen.setTextComparator(textComparator);
 			if (followFileRenames != null)
 				gen.setFollowFileRenames(followFileRenames.booleanValue());
+			Set<ObjectId> ignore = getEffectiveIgnoreRevs();
+			if (!ignore.isEmpty())
+				gen.setIgnoreRevs(ignore);
 
 			if (reverseEndCommits != null)
 				gen.reverse(startCommit, reverseEndCommits);
@@ -183,5 +269,44 @@ public class BlameCommand extends GitCommand<BlameResult> {
 		} catch (IOException e) {
 			throw new JGitInternalException(e.getMessage(), e);
 		}
+	}
+
+	private Set<ObjectId> getEffectiveIgnoreRevs() throws IOException {
+		// Process the configuration values first and the explicitly set
+		// file after them, with an empty file name clearing the revisions
+		// collected so far; explicit revisions are added last. This is
+		// the processing order of C git.
+		Set<ObjectId> ignore = new HashSet<>();
+		for (String value : repo.getConfig().getStringList(
+				ConfigConstants.CONFIG_BLAME_SECTION, null,
+				ConfigConstants.CONFIG_KEY_IGNORE_REVS_FILE)) {
+			if (value.isEmpty()) {
+				ignore.clear();
+			} else {
+				ignore.addAll(IgnoreRevsFile.parse(resolve(value)));
+			}
+		}
+		if (ignoreRevsFilePath != null) {
+			if (ignoreRevsFilePath.isEmpty()) {
+				ignore.clear();
+			} else {
+				ignore.addAll(
+						IgnoreRevsFile.parse(resolve(ignoreRevsFilePath)));
+			}
+		}
+		if (ignoreRevs != null) {
+			ignore.addAll(ignoreRevs);
+		}
+		return ignore;
+	}
+
+	private Path resolve(String fileName) {
+		FS fs = repo.getFS();
+		if (fileName.startsWith("~/")) { //$NON-NLS-1$
+			return fs.resolve(fs.userHome(), fileName.substring(2)).toPath();
+		}
+		File resolveAgainst = repo.isBare() ? repo.getDirectory()
+				: repo.getWorkTree();
+		return fs.resolve(resolveAgainst, fileName).toPath();
 	}
 }
