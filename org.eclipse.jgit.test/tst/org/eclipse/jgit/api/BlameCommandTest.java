@@ -632,6 +632,36 @@ public class BlameCommandTest extends RepositoryTestCase {
 	}
 
 	@Test
+	public void testIgnoreRevsFileConventionalDiscovery() throws Exception {
+		try (Git git = new Git(db)) {
+			RevCommit c1 = commitFile(git, join("first"));
+			RevCommit c2 = commitFile(git, join("first reformatted"));
+
+			// With no configuration, .git-blame-ignore-revs in the root
+			// of the working tree is discovered automatically.
+			writeTrashFile(".git-blame-ignore-revs", c2.name() + "\n");
+			BlameResult lines = git.blame().setFilePath("file.txt").call();
+			assertEquals(c1, lines.getSourceCommit(0));
+
+			// An empty explicit path disables the discovery.
+			lines = git.blame().setFilePath("file.txt").setIgnoreRevsFile("")
+					.call();
+			assertEquals(c2, lines.getSourceCommit(0));
+
+			// Any configured file takes precedence over the conventional
+			// one.
+			writeTrashFile("other-revs", "# nothing ignored\n");
+			FileBasedConfig config = db.getConfig();
+			config.setString(ConfigConstants.CONFIG_BLAME_SECTION, null,
+					ConfigConstants.CONFIG_KEY_IGNORE_REVS_FILE,
+					"other-revs");
+			config.save();
+			lines = git.blame().setFilePath("file.txt").call();
+			assertEquals(c2, lines.getSourceCommit(0));
+		}
+	}
+
+	@Test
 	public void testIgnoreRevsFileWithInvalidContent() throws Exception {
 		try (Git git = new Git(db)) {
 			commitFile(git, join("first"));

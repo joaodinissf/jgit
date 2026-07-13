@@ -11,6 +11,7 @@ package org.eclipse.jgit.api;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -28,6 +29,7 @@ import org.eclipse.jgit.diff.DiffAlgorithm;
 import org.eclipse.jgit.diff.RawTextComparator;
 import org.eclipse.jgit.lib.AnyObjectId;
 import org.eclipse.jgit.lib.ConfigConstants;
+import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.util.FS;
@@ -183,10 +185,12 @@ public class BlameCommand extends GitCommand<BlameResult> {
 	 * the revisions collected so far. A file set here is processed after
 	 * the configured ones; an empty string clears the configured
 	 * revisions without supplying another file, like C git's
-	 * {@code --ignore-revs-file=""}. Relative paths are resolved against
-	 * the working tree root. Each file must contain one full object id
-	 * per line; blank lines and lines starting with {@code '#'} are
-	 * ignored.
+	 * {@code --ignore-revs-file=""}. If no file is configured or set
+	 * here, the conventional {@code .git-blame-ignore-revs} file in the
+	 * root of the working tree is used when present, as GitHub's blame
+	 * view does. Relative paths are resolved against the working tree
+	 * root. Each file must contain one full object id per line; blank
+	 * lines and lines starting with {@code '#'} are ignored.
 	 *
 	 * @param path
 	 *            file to read ignored revisions from; an empty string to
@@ -277,9 +281,10 @@ public class BlameCommand extends GitCommand<BlameResult> {
 		// collected so far; explicit revisions are added last. This is
 		// the processing order of C git.
 		Set<ObjectId> ignore = new HashSet<>();
-		for (String value : repo.getConfig().getStringList(
+		String[] configured = repo.getConfig().getStringList(
 				ConfigConstants.CONFIG_BLAME_SECTION, null,
-				ConfigConstants.CONFIG_KEY_IGNORE_REVS_FILE)) {
+				ConfigConstants.CONFIG_KEY_IGNORE_REVS_FILE);
+		for (String value : configured) {
 			if (value.isEmpty()) {
 				ignore.clear();
 			} else {
@@ -292,6 +297,17 @@ public class BlameCommand extends GitCommand<BlameResult> {
 			} else {
 				ignore.addAll(
 						IgnoreRevsFile.parse(resolve(ignoreRevsFilePath)));
+			}
+		}
+		if (configured.length == 0 && ignoreRevsFilePath == null
+				&& !repo.isBare()) {
+			// No file was named anywhere: fall back to the conventional
+			// .git-blame-ignore-revs in the root of the working tree, as
+			// GitHub's blame view does. Unlike a configured file, its
+			// absence is not an error.
+			Path conventional = resolve(Constants.DOT_GIT_BLAME_IGNORE_REVS);
+			if (Files.exists(conventional)) {
+				ignore.addAll(IgnoreRevsFile.parse(conventional));
 			}
 		}
 		if (ignoreRevs != null) {

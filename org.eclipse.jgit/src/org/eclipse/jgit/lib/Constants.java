@@ -431,6 +431,14 @@ public final class Constants {
 	public static final String DOT_GIT_ATTRIBUTES = ".gitattributes";
 
 	/**
+	 * Name of the conventional file listing revisions to ignore during
+	 * blame, when placed in the root of the working tree
+	 *
+	 * @since 7.8
+	 */
+	public static final String DOT_GIT_BLAME_IGNORE_REVS = ".git-blame-ignore-revs";
+
+	/**
 	 * Key for filters in .gitattributes
 	 *
 	 * @since 4.2
