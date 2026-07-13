@@ -116,4 +116,81 @@ public class BlameTest extends CLIRepositoryTestCase {
 				"00000000 (Not Committed Yet 2009-08-15 20:12:58 -0330 5) >>>>>>> side" };
 		assertArrayOfLinesEquals(expected, execute("git blame file"));
 	}
+
+	@Test
+	public void testBlameIgnoreRev() throws Exception {
+		RevCommit create, reformat;
+		try (Git git = new Git(db)) {
+			writeTrashFile("file.txt", "content\n");
+			git.add().addFilepattern("file.txt").call();
+			create = git.commit().setMessage("create").call();
+			writeTrashFile("file.txt", "content reformatted\n");
+			git.add().addFilepattern("file.txt").call();
+			reformat = git.commit().setMessage("reformat").call();
+		}
+		assertStringArrayEquals(
+				abbrev(reformat) + " 1) content reformatted",
+				execute("git blame -s file.txt"));
+		assertStringArrayEquals(boundary(create) + " 1) content reformatted",
+				execute("git blame -s --ignore-rev " + reformat.name()
+						+ " file.txt"));
+	}
+
+	@Test
+	public void testBlameIgnoreRevsFile() throws Exception {
+		RevCommit create, reformat;
+		try (Git git = new Git(db)) {
+			writeTrashFile("file.txt", "content\n");
+			git.add().addFilepattern("file.txt").call();
+			create = git.commit().setMessage("create").call();
+			writeTrashFile("file.txt", "content reformatted\n");
+			git.add().addFilepattern("file.txt").call();
+			reformat = git.commit().setMessage("reformat").call();
+		}
+		writeTrashFile("revs", "# reformats\n" + reformat.name() + "\n");
+		assertStringArrayEquals(boundary(create) + " 1) content reformatted",
+				execute("git blame -s --ignore-revs-file revs file.txt"));
+	}
+
+	@Test
+	public void testBlameConventionalIgnoreRevsFile() throws Exception {
+		RevCommit create, reformat;
+		try (Git git = new Git(db)) {
+			writeTrashFile("file.txt", "content\n");
+			git.add().addFilepattern("file.txt").call();
+			create = git.commit().setMessage("create").call();
+			writeTrashFile("file.txt", "content reformatted\n");
+			git.add().addFilepattern("file.txt").call();
+			reformat = git.commit().setMessage("reformat").call();
+		}
+		// Discovered without any configuration or option. Disabling the
+		// discovery with an empty file name is covered in
+		// BlameCommandTest; the CLI test harness cannot pass an empty
+		// argument.
+		writeTrashFile(".git-blame-ignore-revs", reformat.name() + "\n");
+		assertStringArrayEquals(boundary(create) + " 1) content reformatted",
+				execute("git blame -s file.txt"));
+	}
+
+	@Test
+	public void testBlameIgnoreRevsFileInvalid() throws Exception {
+		try (Git git = new Git(db)) {
+			writeTrashFile("file.txt", "content\n");
+			git.add().addFilepattern("file.txt").call();
+			git.commit().setMessage("create").call();
+		}
+		writeTrashFile("revs", "not-a-sha\n");
+		assertThrows(Die.class, () -> execute(
+				"git blame -s --ignore-revs-file revs file.txt"));
+	}
+
+	private String abbrev(RevCommit commit) {
+		return commit.name().substring(0, 8);
+	}
+
+	private String boundary(RevCommit commit) {
+		// Root commits are boundary commits: marked with '^' and
+		// abbreviated one character shorter.
+		return "^" + commit.name().substring(0, 7);
+	}
 }

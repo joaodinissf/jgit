@@ -9,14 +9,10 @@
  */
 package org.eclipse.jgit.api;
 
-import java.io.File;
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.Set;
 
 import org.eclipse.jgit.annotations.Nullable;
@@ -28,11 +24,8 @@ import org.eclipse.jgit.blame.IgnoreRevsFile;
 import org.eclipse.jgit.diff.DiffAlgorithm;
 import org.eclipse.jgit.diff.RawTextComparator;
 import org.eclipse.jgit.lib.AnyObjectId;
-import org.eclipse.jgit.lib.ConfigConstants;
-import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.Repository;
-import org.eclipse.jgit.util.FS;
 
 /**
  * Blame command for building a {@link org.eclipse.jgit.blame.BlameResult} for a
@@ -276,53 +269,12 @@ public class BlameCommand extends GitCommand<BlameResult> {
 	}
 
 	private Set<ObjectId> getEffectiveIgnoreRevs() throws IOException {
-		// Process the configuration values first and the explicitly set
-		// file after them, with an empty file name clearing the revisions
-		// collected so far; explicit revisions are added last. This is
-		// the processing order of C git.
-		Set<ObjectId> ignore = new HashSet<>();
-		String[] configured = repo.getConfig().getStringList(
-				ConfigConstants.CONFIG_BLAME_SECTION, null,
-				ConfigConstants.CONFIG_KEY_IGNORE_REVS_FILE);
-		for (String value : configured) {
-			if (value.isEmpty()) {
-				ignore.clear();
-			} else {
-				ignore.addAll(IgnoreRevsFile.parse(resolve(value)));
-			}
-		}
-		if (ignoreRevsFilePath != null) {
-			if (ignoreRevsFilePath.isEmpty()) {
-				ignore.clear();
-			} else {
-				ignore.addAll(
-						IgnoreRevsFile.parse(resolve(ignoreRevsFilePath)));
-			}
-		}
-		if (configured.length == 0 && ignoreRevsFilePath == null
-				&& !repo.isBare()) {
-			// No file was named anywhere: fall back to the conventional
-			// .git-blame-ignore-revs in the root of the working tree, as
-			// GitHub's blame view does. Unlike a configured file, its
-			// absence is not an error.
-			Path conventional = resolve(Constants.DOT_GIT_BLAME_IGNORE_REVS);
-			if (Files.exists(conventional)) {
-				ignore.addAll(IgnoreRevsFile.parse(conventional));
-			}
-		}
+		Set<ObjectId> ignore = IgnoreRevsFile.resolve(repo,
+				ignoreRevsFilePath == null ? Collections.emptyList()
+						: Collections.singletonList(ignoreRevsFilePath));
 		if (ignoreRevs != null) {
 			ignore.addAll(ignoreRevs);
 		}
 		return ignore;
-	}
-
-	private Path resolve(String fileName) {
-		FS fs = repo.getFS();
-		if (fileName.startsWith("~/")) { //$NON-NLS-1$
-			return fs.resolve(fs.userHome(), fileName.substring(2)).toPath();
-		}
-		File resolveAgainst = repo.isBare() ? repo.getDirectory()
-				: repo.getWorkTree();
-		return fs.resolve(resolveAgainst, fileName).toPath();
 	}
 }
