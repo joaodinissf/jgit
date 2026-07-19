@@ -23,18 +23,21 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 
 import org.eclipse.jgit.api.errors.NoHeadException;
 import org.eclipse.jgit.blame.BlameGenerator;
 import org.eclipse.jgit.blame.BlameResult;
+import org.eclipse.jgit.blame.BlameResult.LineStatus;
 import org.eclipse.jgit.blame.IgnoreRevsFile;
 import org.eclipse.jgit.diff.RawText;
 import org.eclipse.jgit.diff.RawTextComparator;
 import org.eclipse.jgit.errors.NoWorkTreeException;
 import org.eclipse.jgit.errors.RevisionSyntaxException;
 import org.eclipse.jgit.lib.Constants;
+import org.eclipse.jgit.lib.ConfigConstants;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.ObjectReader;
 import org.eclipse.jgit.lib.PersonIdent;
@@ -80,6 +83,17 @@ class Blame extends TextBuiltin {
 	@Option(name = "--root", usage = "usage_blameShowRoot")
 	private boolean root;
 
+	@Option(name = "--porcelain", usage = "usage_machineReadableOutput")
+	private boolean porcelain;
+
+	private boolean linePorcelain;
+
+	@Option(name = "--line-porcelain", usage = "usage_machineReadableOutput")
+	void linePorcelain(@SuppressWarnings("unused") boolean on) {
+		porcelain = true;
+		linePorcelain = true;
+	}
+
 	@Option(name = "-L", metaVar = "metaVar_blameL", usage = "usage_blameRange")
 	private String rangeString;
 
@@ -108,6 +122,10 @@ class Blame extends TextBuiltin {
 
 	private BlameResult blame;
 
+	private boolean markIgnoredLines;
+
+	private boolean markUnblamableLines;
+
 	/** Used to get a current time stamp for lines without commit. */
 	private final PersonIdent dummyDate = new PersonIdent("", ""); //$NON-NLS-1$ //$NON-NLS-2$
 
@@ -132,6 +150,12 @@ class Blame extends TextBuiltin {
 		if (!root) {
 			root = db.getConfig().getBoolean("blame", "showroot", false); //$NON-NLS-1$ //$NON-NLS-2$
 		}
+		markIgnoredLines = db.getConfig().getBoolean(
+				ConfigConstants.CONFIG_BLAME_SECTION,
+				ConfigConstants.CONFIG_KEY_MARK_IGNORED_LINES, false);
+		markUnblamableLines = db.getConfig().getBoolean(
+				ConfigConstants.CONFIG_BLAME_SECTION,
+				ConfigConstants.CONFIG_KEY_MARK_UNBLAMABLE_LINES, false);
 
 		if (showRawTimestamp) {
 			dateFmt = DateTimeFormatter.ofPattern("ZZ"); //$NON-NLS-1$
@@ -198,6 +222,10 @@ class Blame extends TextBuiltin {
 				parseLineRangeOption();
 			}
 			blame.computeRange(begin, end);
+			if (porcelain) {
+				printPorcelain();
+				return;
+			}
 
 			int authorWidth = 8;
 			int dateWidth = 8;
@@ -244,7 +272,7 @@ class Blame extends TextBuiltin {
 					date = date(line);
 				}
 				do {
-					outw.print(commit);
+					outw.print(mark(commit, line));
 					if (showSourcePath) {
 						outw.format(pathFmt, path(line));
 					}
@@ -266,6 +294,131 @@ class Blame extends TextBuiltin {
 		} catch (NoWorkTreeException | NoHeadException | IOException e) {
 			throw die(e.getMessage(), e);
 		}
+	}
+
+	private String mark(String commit, int line) {
+		char marker;
+		LineStatus status = blame.getLineStatus(line);
+		if (status == LineStatus.IGNORED && markIgnoredLines) {
+			marker = '?';
+		} else if (status == LineStatus.UNBLAMABLE
+				&& markUnblamableLines) {
+			marker = '*';
+		} else {
+			return commit;
+		}
+
+		int last = commit.length() - 1;
+		if (last < 0) {
+			return String.valueOf(marker);
+		}
+		if (commit.charAt(0) == '^') {
+			return new StringBuilder(commit.length()).append('^').append(marker)
+					.append(commit, 1, last).toString();
+		}
+		return new StringBuilder(commit.length()).append(marker)
+				.append(commit, 0, last).toString();
+	}
+
+	private void printPorcelain() throws IOException {
+		for (int line = begin; line < end;) {
+			int groupEnd = line + 1;
+			if (!linePorcelain) {
+				while (groupEnd < end && samePorcelainGroup(groupEnd - 1,
+						groupEnd)) {
+					groupEnd++;
+				}
+			}
+
+			printPorcelainHeader(line, groupEnd - line, true);
+			printContent(line);
+			for (line++; line < groupEnd; line++) {
+				printPorcelainHeader(line, 0, false);
+				printContent(line);
+			}
+		}
+	}
+
+	private boolean samePorcelainGroup(int a, int b) {
+		return sameCommit(blame.getSourceCommit(a), blame.getSourceCommit(b))
+				&& blame.getSourceLine(a) + 1 == blame.getSourceLine(b)
+				&& blame.getLineStatus(a) == blame.getLineStatus(b)
+				&& Objects.equals(blame.getPreviousCommit(a),
+						blame.getPreviousCommit(b))
+				&& Objects.equals(blame.getPreviousPath(a),
+						blame.getPreviousPath(b));
+	}
+
+	private void printPorcelainHeader(int line, int groupLength,
+			boolean metadata) throws IOException {
+		RevCommit commit = blame.getSourceCommit(line);
+		String objectName = commit != null ? commit.name()
+				: ObjectId.zeroId().name();
+		outw.format("%s %d %d", objectName, //$NON-NLS-1$
+				Integer.valueOf(blame.getSourceLine(line) + 1),
+				Integer.valueOf(line + 1));
+		if (groupLength > 0) {
+			outw.format(" %d", Integer.valueOf(groupLength)); //$NON-NLS-1$
+		}
+		outw.println();
+		if (!metadata) {
+			return;
+		}
+
+		printPerson("author", blame.getSourceAuthor(line)); //$NON-NLS-1$
+		printPerson("committer", blame.getSourceCommitter(line)); //$NON-NLS-1$
+		if (commit != null) {
+			outw.println("summary " + commit.getShortMessage()); //$NON-NLS-1$
+		}
+		RevCommit previous = blame.getPreviousCommit(line);
+		if (previous != null) {
+			outw.format("previous %s %s%n", previous.name(), //$NON-NLS-1$
+					blame.getPreviousPath(line));
+		}
+		if (commit != null && commit.getParentCount() == 0) {
+			outw.println("boundary"); //$NON-NLS-1$
+		}
+		outw.println("filename " + path(line)); //$NON-NLS-1$
+		LineStatus status = blame.getLineStatus(line);
+		if (status == LineStatus.IGNORED && markIgnoredLines) {
+			outw.println("ignored"); //$NON-NLS-1$
+		} else if (status == LineStatus.UNBLAMABLE
+				&& markUnblamableLines) {
+			outw.println("unblamable"); //$NON-NLS-1$
+		}
+	}
+
+	private void printPerson(String role, PersonIdent person)
+			throws IOException {
+		String name = person != null && person.getName() != null
+				? person.getName()
+				: ""; //$NON-NLS-1$
+		String email = person != null && person.getEmailAddress() != null
+				? person.getEmailAddress()
+				: ""; //$NON-NLS-1$
+		long time = person != null
+				? person.getWhenAsInstant().getEpochSecond()
+				: 0;
+		int offset = person != null
+				? person.getZoneOffset().getTotalSeconds() / 60
+				: 0;
+		int absoluteOffset = Math.abs(offset);
+		String timezone = String.format("%c%02d%02d", //$NON-NLS-1$
+				Character.valueOf(offset < 0 ? '-' : '+'),
+				Integer.valueOf(absoluteOffset / 60),
+				Integer.valueOf(absoluteOffset % 60));
+		outw.format("%s %s%n", role, name); //$NON-NLS-1$
+		outw.format("%s-mail <%s>%n", role, email); //$NON-NLS-1$
+		outw.format("%s-time %d%n", role, Long.valueOf(time)); //$NON-NLS-1$
+		outw.format("%s-tz %s%n", role, timezone); //$NON-NLS-1$
+	}
+
+	private void printContent(int line) throws IOException {
+		outw.print('\t');
+		outw.flush();
+		blame.getResultContents().writeLine(outs, line);
+		outs.flush();
+		outw.println();
 	}
 
 	@SuppressWarnings("ReferenceEquality")
