@@ -39,6 +39,22 @@ import org.eclipse.jgit.revwalk.RevCommit;
  */
 public class BlameResult {
 	/**
+	 * Effect of ignored revisions on a result line.
+	 *
+	 * @since 7.8
+	 */
+	public enum LineStatus {
+		/** The line was not changed by an ignored revision. */
+		NORMAL,
+
+		/** The line was reattributed through a similar adjacent line. */
+		IGNORED,
+
+		/** The ignored change had no acceptable adjacent match. */
+		UNBLAMABLE
+	}
+
+	/**
 	 * Construct a new BlameResult for a generator.
 	 *
 	 * @param gen
@@ -68,6 +84,12 @@ public class BlameResult {
 
 	private final String[] sourcePaths;
 
+	private final LineStatus[] lineStatuses;
+
+	private final RevCommit[] previousCommits;
+
+	private final String[] previousPaths;
+
 	/** Warning: these are actually 1-based. */
 	private final int[] sourceLines;
 
@@ -88,6 +110,10 @@ public class BlameResult {
 		sourceCommitters = new PersonIdent[cnt];
 		sourceLines = new int[cnt];
 		sourcePaths = new String[cnt];
+		lineStatuses = new LineStatus[cnt];
+		previousCommits = new RevCommit[cnt];
+		previousPaths = new String[cnt];
+		java.util.Arrays.fill(lineStatuses, LineStatus.NORMAL);
 	}
 
 	/**
@@ -199,6 +225,44 @@ public class BlameResult {
 	 */
 	public int getSourceLine(int idx) {
 		return sourceLines[idx] - 1;
+	}
+
+	/**
+	 * Get the effect ignored revisions had on a result line.
+	 *
+	 * @param idx
+	 *            line to read data of, 0 based.
+	 * @return ignore status of the line.
+	 * @since 7.8
+	 */
+	public LineStatus getLineStatus(int idx) {
+		return lineStatuses[idx];
+	}
+
+	/**
+	 * Get the adjacent commit through which an ignored change was carried.
+	 *
+	 * @param idx
+	 *            line to read data of, 0 based.
+	 * @return adjacent commit, or {@code null} if the line was not
+	 *         reattributed.
+	 * @since 7.8
+	 */
+	public RevCommit getPreviousCommit(int idx) {
+		return previousCommits[idx];
+	}
+
+	/**
+	 * Get the path in the adjacent commit through which an ignored change was
+	 * carried.
+	 *
+	 * @param idx
+	 *            line to read data of, 0 based.
+	 * @return adjacent path, or {@code null} if the line was not reattributed.
+	 * @since 7.8
+	 */
+	public String getPreviousPath(int idx) {
+		return previousPaths[idx];
 	}
 
 	/**
@@ -316,6 +380,9 @@ public class BlameResult {
 		PersonIdent srcAuthor = gen.getSourceAuthor();
 		PersonIdent srcCommitter = gen.getSourceCommitter();
 		String srcPath = gen.getSourcePath();
+		LineStatus status = gen.getLineStatus();
+		RevCommit previousCommit = gen.getPreviousCommit();
+		String previousPath = gen.getPreviousPath();
 		int srcLine = gen.getSourceStart();
 		int resLine = gen.getResultStart();
 		int resEnd = gen.getResultEnd();
@@ -331,6 +398,9 @@ public class BlameResult {
 			sourceAuthors[resLine] = srcAuthor;
 			sourceCommitters[resLine] = srcCommitter;
 			sourcePaths[resLine] = srcPath;
+			lineStatuses[resLine] = status;
+			previousCommits[resLine] = previousCommit;
+			previousPaths[resLine] = previousPath;
 
 			// Since sourceLines is 1-based to permit hasSourceData to use 0 to
 			// mean the line has not been annotated yet, pre-increment instead
