@@ -353,6 +353,20 @@ public final class ConfigConstants {
 	 */
 	public static final String CONFIG_KEY_IGNORE_REVS_FILE = "ignoreRevsFile";
 
+	/**
+	 * The "markIgnoredLines" key within the "blame" section
+	 *
+	 * @since 7.8
+	 */
+	public static final String CONFIG_KEY_MARK_IGNORED_LINES = "markIgnoredLines";
+
+	/**
+	 * The "markUnblamableLines" key within the "blame" section
+	 *
+	 * @since 7.8
+	 */
+	public static final String CONFIG_KEY_MARK_UNBLAMABLE_LINES = "markUnblamableLines";
+
 	/** The "filemode" key */
 	public static final String CONFIG_KEY_FILEMODE = "filemode";
 

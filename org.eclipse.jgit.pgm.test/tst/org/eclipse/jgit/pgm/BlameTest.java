@@ -9,6 +9,7 @@
  */
 package org.eclipse.jgit.pgm;
 
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -16,7 +17,9 @@ import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.api.MergeResult;
 import org.eclipse.jgit.lib.CLIRepositoryTestCase;
 import org.eclipse.jgit.lib.Constants;
+import org.eclipse.jgit.lib.ConfigConstants;
 import org.eclipse.jgit.lib.PersonIdent;
+import org.eclipse.jgit.lib.StoredConfig;
 import org.eclipse.jgit.revwalk.RevCommit;
 import org.junit.Test;
 
@@ -179,6 +182,106 @@ public class BlameTest extends CLIRepositoryTestCase {
 		writeTrashFile("revs", "not-a-sha\n");
 		assertThrows(Die.class, () -> execute(
 				"git blame -s --ignore-revs-file revs file.txt"));
+	}
+
+	@Test
+	public void testBlameMarkIgnoredLinesKeepsColumnsFixed()
+			throws Exception {
+		RevCommit create, reformat;
+		try (Git git = new Git(db)) {
+			writeTrashFile("file.txt", "alpha content\n");
+			git.add().addFilepattern("file.txt").call();
+			create = git.commit().setMessage("create").call();
+			writeTrashFile("file.txt", "  alpha content\n");
+			git.add().addFilepattern("file.txt").call();
+			reformat = git.commit().setMessage("reformat").call();
+		}
+
+		String command = "git blame -s --abbrev=8 --ignore-rev " //$NON-NLS-1$
+				+ reformat.name() + " file.txt"; //$NON-NLS-1$
+		assertStringArrayEquals(
+				"^" + create.name().substring(0, 8) //$NON-NLS-1$
+						+ " 1)   alpha content", //$NON-NLS-1$
+				execute(command));
+
+		setMarkConfig(true, false);
+		assertStringArrayEquals(
+				"^?" + create.name().substring(0, 7) //$NON-NLS-1$
+						+ " 1)   alpha content", //$NON-NLS-1$
+				execute(command));
+	}
+
+	@Test
+	public void testBlameMarkUnblamableLinesKeepsCommit()
+			throws Exception {
+		RevCommit rewrite;
+		try (Git git = new Git(db)) {
+			writeTrashFile("file.txt", "ab\n");
+			git.add().addFilepattern("file.txt").call();
+			git.commit().setMessage("create").call();
+			writeTrashFile("file.txt", "cd\n");
+			git.add().addFilepattern("file.txt").call();
+			rewrite = git.commit().setMessage("rewrite").call();
+		}
+
+		String command = "git blame -s --abbrev=8 --ignore-rev " //$NON-NLS-1$
+				+ rewrite.name() + " file.txt"; //$NON-NLS-1$
+		assertStringArrayEquals(rewrite.name().substring(0, 9) + " 1) cd", //$NON-NLS-1$
+				execute(command));
+
+		setMarkConfig(true, false);
+		assertStringArrayEquals(rewrite.name().substring(0, 9) + " 1) cd", //$NON-NLS-1$
+				execute(command));
+
+		setMarkConfig(true, true);
+		assertStringArrayEquals(
+				"*" + rewrite.name().substring(0, 8) + " 1) cd", //$NON-NLS-1$ //$NON-NLS-2$
+				execute(command));
+		String porcelain = String.join("\n", //$NON-NLS-1$
+				execute("git blame --line-porcelain --ignore-rev " //$NON-NLS-1$
+						+ rewrite.name() + " file.txt")); //$NON-NLS-1$
+		assertTrue(porcelain.contains("\nunblamable\n")); //$NON-NLS-1$
+	}
+
+	@Test
+	public void testBlameLinePorcelainGatesIgnoredToken()
+			throws Exception {
+		RevCommit create, reformat;
+		try (Git git = new Git(db)) {
+			writeTrashFile("file.txt", "alpha content\n");
+			git.add().addFilepattern("file.txt").call();
+			create = git.commit().setMessage("create").call();
+			writeTrashFile("file.txt", "  alpha content\n");
+			git.add().addFilepattern("file.txt").call();
+			reformat = git.commit().setMessage("reformat").call();
+		}
+
+		String command = "git blame --line-porcelain --ignore-rev " //$NON-NLS-1$
+				+ reformat.name() + " file.txt"; //$NON-NLS-1$
+		String unmarked = String.join("\n", execute(command)); //$NON-NLS-1$
+		assertFalse(unmarked.contains("\nignored\n")); //$NON-NLS-1$
+		assertTrue(unmarked.contains("\nprevious " + create.name() //$NON-NLS-1$
+				+ " file.txt\n")); //$NON-NLS-1$
+		assertTrue(unmarked.startsWith(create.name() + " 1 1 1\n")); //$NON-NLS-1$
+
+		setMarkConfig(true, false);
+		String marked = String.join("\n", execute(command)); //$NON-NLS-1$
+		assertTrue(marked.contains("\nignored\n")); //$NON-NLS-1$
+		assertTrue(marked.contains("\nboundary\n")); //$NON-NLS-1$
+		assertTrue(marked.contains("\nprevious " + create.name() //$NON-NLS-1$
+				+ " file.txt\n")); //$NON-NLS-1$
+		assertTrue(marked.contains(
+				"\nfilename file.txt\nignored\n\t  alpha content")); //$NON-NLS-1$
+	}
+
+	private void setMarkConfig(boolean ignored, boolean unblamable)
+			throws Exception {
+		StoredConfig config = db.getConfig();
+		config.setBoolean(ConfigConstants.CONFIG_BLAME_SECTION, null,
+				ConfigConstants.CONFIG_KEY_MARK_IGNORED_LINES, ignored);
+		config.setBoolean(ConfigConstants.CONFIG_BLAME_SECTION, null,
+				ConfigConstants.CONFIG_KEY_MARK_UNBLAMABLE_LINES, unblamable);
+		config.save();
 	}
 
 	private String abbrev(RevCommit commit) {
