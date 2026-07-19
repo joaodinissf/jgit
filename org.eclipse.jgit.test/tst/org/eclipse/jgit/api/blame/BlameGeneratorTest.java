@@ -15,6 +15,7 @@ import static org.junit.Assert.assertTrue;
 
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 import org.eclipse.jgit.api.Git;
@@ -448,6 +449,61 @@ public class BlameGeneratorTest extends RepositoryTestCase {
 				assertEquals(c3, ignoring.getSourceCommit(i));
 				assertEquals(LineStatus.IGNORED,
 						ignoring.getLineStatus(i));
+			}
+		}
+	}
+
+	@Test
+	public void testReverseBlameStopsAtUnblamableIgnoredRevision()
+			throws Exception {
+		try (Git git = new Git(db)) {
+			writeTrashFile(FILE, join("ab"));
+			git.add().addFilepattern(FILE).call();
+			RevCommit c1 = git.commit().setMessage("create file").call();
+
+			writeTrashFile(FILE, join("cd"));
+			git.add().addFilepattern(FILE).call();
+			RevCommit c2 = git.commit().setMessage("disjoint rewrite").call();
+
+			writeTrashFile(FILE, join("ef"));
+			git.add().addFilepattern(FILE).call();
+			RevCommit c3 = git.commit().setMessage("rewrite again").call();
+
+			BlameResult lines = reverseBlame(c1, c3,
+					Collections.singleton(c2));
+			assertEquals(c2, lines.getSourceCommit(0));
+			assertEquals(LineStatus.UNBLAMABLE, lines.getLineStatus(0));
+		}
+	}
+
+	@Test
+	public void testReverseBlameHonorsIgnoredRevisionAcrossFork()
+			throws Exception {
+		try (Git git = new Git(db)) {
+			writeTrashFile(FILE, join("alpha content"));
+			git.add().addFilepattern(FILE).call();
+			RevCommit base = git.commit().setMessage("create file").call();
+
+			git.checkout().setCreateBranch(true).setName("side").call();
+			writeTrashFile(FILE, join("  alpha content"));
+			git.add().addFilepattern(FILE).call();
+			RevCommit ignored = git.commit().setMessage("reformat").call();
+			writeTrashFile(FILE, join("    alpha content"));
+			git.add().addFilepattern(FILE).call();
+			RevCommit sideTip = git.commit().setMessage("reformat again").call();
+
+			git.checkout().setName(Constants.MASTER).call();
+			writeTrashFile("other.txt", "other\n");
+			git.add().addFilepattern("other.txt").call();
+			RevCommit mainTip = git.commit().setMessage("unrelated").call();
+
+			try (BlameGenerator generator = new BlameGenerator(db, FILE)) {
+				generator.setIgnoreRevs(Collections.singleton(ignored));
+				generator.reverse(base, List.of(sideTip, mainTip));
+				BlameResult lines = BlameResult.create(generator);
+				lines.computeAll();
+				assertEquals(sideTip, lines.getSourceCommit(0));
+				assertEquals(LineStatus.IGNORED, lines.getLineStatus(0));
 			}
 		}
 	}
