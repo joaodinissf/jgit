@@ -1246,6 +1246,38 @@ public class BlameGenerator implements AutoCloseable {
 	}
 
 	/**
+	 * Get the effect ignored revisions had on the current region.
+	 *
+	 * @return status of the current region.
+	 * @since 7.8
+	 */
+	public BlameResult.LineStatus getLineStatus() {
+		return outRegion.status;
+	}
+
+	/**
+	 * Get the adjacent commit through which an ignored change was carried.
+	 *
+	 * @return adjacent commit, or {@code null} for a normal or unblamable
+	 *         region.
+	 * @since 7.8
+	 */
+	public RevCommit getPreviousCommit() {
+		return outRegion.previousCommit;
+	}
+
+	/**
+	 * Get the path in the adjacent commit through which an ignored change was
+	 * carried.
+	 *
+	 * @return adjacent path, or {@code null} for a normal or unblamable region.
+	 * @since 7.8
+	 */
+	public String getPreviousPath() {
+		return outRegion.previousPath;
+	}
+
+	/**
 	 * Get complete contents of the source file blamed for the current output
 	 * region
 	 *

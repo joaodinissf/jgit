@@ -10,6 +10,11 @@
 
 package org.eclipse.jgit.blame;
 
+import java.util.Objects;
+
+import org.eclipse.jgit.blame.BlameResult.LineStatus;
+import org.eclipse.jgit.revwalk.RevCommit;
+
 /**
  * Region of the result that still needs to be computed.
  * <p>
@@ -30,6 +35,15 @@ class Region {
 	/** Length of the region, always &gt;= 1. */
 	int length;
 
+	/** Effect of ignored revisions on this region. */
+	LineStatus status = LineStatus.NORMAL;
+
+	/** Commit this region was carried to when an ignored edit was bypassed. */
+	RevCommit previousCommit;
+
+	/** Path this region was carried to when an ignored edit was bypassed. */
+	String previousPath;
+
 	Region(int rs, int ss, int len) {
 		resultStart = rs;
 		sourceStart = ss;
@@ -44,7 +58,7 @@ class Region {
 	 * @return the same result region, but offset for a new source.
 	 */
 	Region copy(int newSource) {
-		return new Region(resultStart, newSource, length);
+		return copyMetadataTo(new Region(resultStart, newSource, length));
 	}
 
 	/**
@@ -57,7 +71,20 @@ class Region {
 	 * @return the first half of the region, at the new source.
 	 */
 	Region splitFirst(int newSource, int newLen) {
-		return new Region(resultStart, newSource, newLen);
+		return copyMetadataTo(new Region(resultStart, newSource, newLen));
+	}
+
+	private Region copyMetadataTo(Region target) {
+		target.status = status;
+		target.previousCommit = previousCommit;
+		target.previousPath = previousPath;
+		return target;
+	}
+
+	boolean canCoalesce(Region other) {
+		return status == other.status
+				&& Objects.equals(previousCommit, other.previousCommit)
+				&& Objects.equals(previousPath, other.previousPath);
 	}
 
 	/**
@@ -73,10 +100,10 @@ class Region {
 	}
 
 	Region deepCopy() {
-		Region head = new Region(resultStart, sourceStart, length);
+		Region head = copy(sourceStart);
 		Region tail = head;
 		for (Region n = next; n != null; n = n.next) {
-			Region q = new Region(n.resultStart, n.sourceStart, n.length);
+			Region q = n.copy(n.sourceStart);
 			tail.next = q;
 			tail = q;
 		}
