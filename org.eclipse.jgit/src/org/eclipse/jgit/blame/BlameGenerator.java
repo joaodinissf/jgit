@@ -986,7 +986,9 @@ public class BlameGenerator implements AutoCloseable {
 		// second pass can carry the merge's residual blame back onto them
 		// after every parent has taken its exact matches.
 		Candidate[] parents = new Candidate[pCnt];
-		ParentDiff[] pDiffs = isIgnored(n) ? new ParentDiff[pCnt] : null;
+		ParentDiff[] pDiffs = !(n instanceof ReverseCandidate) && isIgnored(n)
+				? new ParentDiff[pCnt]
+				: null;
 		for (int pIdx = 0; pIdx < pCnt; pIdx++) {
 			RevCommit parent = n.getParent(pIdx);
 
@@ -1031,6 +1033,13 @@ public class BlameGenerator implements AutoCloseable {
 			}
 
 			p.takeBlame(editList, n);
+			if (n instanceof ReverseCandidate && n.regionList != null
+					&& isIgnored(p)) {
+				// In reverse blame p is a descendant. Carry lines whose
+				// deletion or rewrite would be attributed to this ignored
+				// descendant forward through its matching content.
+				p.takeBlameFromIgnored(editList, n);
+			}
 			if (pDiffs != null) {
 				pDiffs[pIdx] = new ParentDiff(p, editList);
 			}
