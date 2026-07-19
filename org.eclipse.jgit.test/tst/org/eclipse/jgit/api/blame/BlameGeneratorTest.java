@@ -366,8 +366,8 @@ public class BlameGeneratorTest extends RepositoryTestCase {
 				lines.computeAll();
 				for (int i = 0; i < 5; i++) {
 					if (i == 1) {
-						assertEquals(c2, lines.getSourceCommit(i));
-						assertEquals(LineStatus.UNBLAMABLE,
+						assertEquals(c1, lines.getSourceCommit(i));
+						assertEquals(LineStatus.IGNORED,
 								lines.getLineStatus(i));
 					} else {
 						assertEquals(c1, lines.getSourceCommit(i));
@@ -577,12 +577,11 @@ public class BlameGeneratorTest extends RepositoryTestCase {
 			git.add().addFilepattern(FILE).call();
 			git.commit().setMessage("delete first").call();
 
-			// Only the second rewritten line survives. It shares "nd" with the
-			// nearby parent line "end", so content similarity wins over its
-			// position in the edit.
+			// Only the second rewritten line survives. The sole parent line in
+			// the replacement edit is used even without content similarity.
 			BlameResult lines = blame(Collections.singleton(c2));
 			assertEquals(c1, lines.getSourceCommit(0));
-			assertEquals(1, lines.getSourceLine(0));
+			assertEquals(0, lines.getSourceLine(0));
 			assertEquals(LineStatus.IGNORED, lines.getLineStatus(0));
 			assertEquals(c1, lines.getSourceCommit(1));
 		}

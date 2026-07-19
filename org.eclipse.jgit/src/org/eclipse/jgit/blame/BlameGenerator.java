@@ -902,7 +902,10 @@ public class BlameGenerator implements AutoCloseable {
 			// the diff permits back onto the parent, so the search
 			// continues past the ignored commit. Lines the parent never
 			// contained remain on the source.
-			parent.takeBlameFromIgnored(editList, source);
+			parent.takeBlameFromIgnored(editList, source,
+					source instanceof ReverseCandidate
+							? FingerprintMatcher.POSITIVE_EDIT_MINIMUM_SCORE
+							: FingerprintMatcher.EDIT_MINIMUM_SCORE);
 		}
 		if (parent.regionList != null)
 			push(parent);
@@ -1038,7 +1041,8 @@ public class BlameGenerator implements AutoCloseable {
 				// In reverse blame p is a descendant. Carry lines whose
 				// deletion or rewrite would be attributed to this ignored
 				// descendant forward through its matching content.
-				p.takeBlameFromIgnored(editList, n);
+				p.takeBlameFromIgnored(editList, n,
+						FingerprintMatcher.POSITIVE_EDIT_MINIMUM_SCORE);
 			}
 			if (pDiffs != null) {
 				pDiffs[pIdx] = new ParentDiff(p, editList);
@@ -1073,7 +1077,8 @@ public class BlameGenerator implements AutoCloseable {
 				if (d == null) {
 					continue;
 				}
-				d.candidate.takeBlameFromIgnored(d.editList, n);
+				d.candidate.takeBlameFromIgnored(d.editList, n,
+						FingerprintMatcher.POSITIVE_EDIT_MINIMUM_SCORE);
 				if (d.candidate.regionList != null) {
 					parents[pIdx] = d.candidate;
 				}

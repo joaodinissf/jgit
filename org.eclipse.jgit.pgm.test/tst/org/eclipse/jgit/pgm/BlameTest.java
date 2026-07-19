@@ -216,7 +216,7 @@ public class BlameTest extends CLIRepositoryTestCase {
 			throws Exception {
 		RevCommit rewrite;
 		try (Git git = new Git(db)) {
-			writeTrashFile("file.txt", "ab\n");
+			writeTrashFile("file.txt", "");
 			git.add().addFilepattern("file.txt").call();
 			git.commit().setMessage("create").call();
 			writeTrashFile("file.txt", "cd\n");

@@ -11,6 +11,7 @@
 package org.eclipse.jgit.blame;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
@@ -171,10 +172,19 @@ class Candidate {
 	 *            the ignored child candidate.
 	 */
 	void takeBlameFromIgnored(EditList editList, Candidate child) {
+		takeBlameFromIgnored(editList, child,
+				FingerprintMatcher.EDIT_MINIMUM_SCORE);
+	}
+
+	void takeBlameFromIgnored(EditList editList, Candidate child,
+			int editMinimumScore) {
 		Region r = child.clearRegionList();
 		RegionList carried = new RegionList();
 		RegionList kept = new RegionList();
-		FingerprintMatcher matcher = new FingerprintMatcher(sourceText);
+		FingerprintMatcher matcher = new FingerprintMatcher(sourceText,
+				editList, editMinimumScore);
+		List<Region> lines = new ArrayList<>();
+		List<Edit> edits = new ArrayList<>();
 		int eIdx = 0;
 
 		while (r != null) {
@@ -195,29 +205,53 @@ class Candidate {
 					// Retained regions normally lie within an edit. Keep
 					// defensive outliers unchanged rather than annotating
 					// them as a failed ignored match.
-					kept.append(line);
+					lines.add(line);
+					edits.add(null);
 					continue;
 				}
 
-				Edit edit = editList.get(eIdx);
-				int expected = FingerprintMatcher.expectedPosition(edit,
-						sourceLine);
-				int match = matcher.findMatch(child.sourceText, sourceLine,
-						expected);
-				if (match >= 0) {
-					line.sourceStart = match;
-					line.status = LineStatus.IGNORED;
-					line.previousCommit = sourceCommit;
-					line.previousPath = sourcePath.getPath();
-					carried.append(line);
-				} else {
-					line.status = LineStatus.UNBLAMABLE;
-					line.previousCommit = null;
-					line.previousPath = null;
-					kept.append(line);
-				}
+				lines.add(line);
+				edits.add(editList.get(eIdx));
 			}
 			r = next;
+		}
+
+		int matchCount = 0;
+		for (Edit edit : edits) {
+			if (edit != null) {
+				matchCount++;
+			}
+		}
+		int[] sourceLines = new int[matchCount];
+		Edit[] matchingEdits = new Edit[matchCount];
+		for (int line = 0, match = 0; line < lines.size(); line++) {
+			if (edits.get(line) != null) {
+				sourceLines[match] = lines.get(line).sourceStart;
+				matchingEdits[match++] = edits.get(line);
+			}
+		}
+		int[] matches = matcher.findMatches(child.sourceText, sourceLines,
+				matchingEdits);
+		for (int lineIndex = 0, matchIndex = 0; lineIndex < lines.size();
+				lineIndex++) {
+			Region line = lines.get(lineIndex);
+			if (edits.get(lineIndex) == null) {
+				kept.append(line);
+				continue;
+			}
+			int match = matches[matchIndex++];
+			if (match >= 0) {
+				line.sourceStart = match;
+				line.status = LineStatus.IGNORED;
+				line.previousCommit = sourceCommit;
+				line.previousPath = sourcePath.getPath();
+				carried.append(line);
+			} else {
+				line.status = LineStatus.UNBLAMABLE;
+				line.previousCommit = null;
+				line.previousPath = null;
+				kept.append(line);
+			}
 		}
 
 		child.regionList = kept.head;
