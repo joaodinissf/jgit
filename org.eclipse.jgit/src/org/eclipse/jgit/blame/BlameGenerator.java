@@ -315,18 +315,14 @@ public class BlameGenerator implements AutoCloseable {
 	 * <p>
 	 * Lines changed by an ignored commit are attributed to the previous
 	 * revision that touched them, as if the ignored commit's edit had not
-	 * happened. Matching of lines across an ignored commit is positional
-	 * within each changed region of the diff: result lines with no
-	 * positional counterpart in the ignored commit's parent (lines the
-	 * commit purely inserted, or, for an ignored merge, lines no parent's
-	 * diff covers positionally) cannot be reassigned and remain blamed on
-	 * the ignored commit. A rewritten line is attributed to the line it
-	 * replaced even when the contents are unrelated; C git's fingerprint
-	 * heuristic may instead keep such lines on the ignored commit. For an
-	 * ignored merge, each parent takes its exact matches before any
-	 * remaining lines are reassigned. Commits at the file's creation point
-	 * and root commits are always blamed, as there is no earlier revision
-	 * to pass blame to. This setting has no effect on reverse blame.
+	 * happened. Changed lines are matched to similar lines in the adjacent file
+	 * version. Lines with an acceptable match continue through ordinary blame;
+	 * lines without one remain blamed on the ignored commit. For an ignored
+	 * merge, each parent takes its exact matches before remaining lines are
+	 * matched in parent order. Commits at the file's creation point and root
+	 * commits are always blamed, as there is no adjacent revision to pass blame
+	 * to. Reverse blame applies the same matching while walking towards
+	 * descendants.
 	 * <p>
 	 * While the collection is non-empty, the blame cache is not consulted,
 	 * since cached results do not reflect ignored commits.
@@ -899,7 +895,9 @@ public class BlameGenerator implements AutoCloseable {
 		}
 
 		parent.takeBlame(editList, source);
-		if (source.regionList != null && isIgnored(source)) {
+		Candidate ignored = source instanceof ReverseCandidate ? parent
+				: source;
+		if (source.regionList != null && isIgnored(ignored)) {
 			// The source commit is ignored. Pass as much of its blame as
 			// the diff permits back onto the parent, so the search
 			// continues past the ignored commit. Lines the parent never
@@ -929,12 +927,8 @@ public class BlameGenerator implements AutoCloseable {
 	}
 
 	private boolean isIgnored(Candidate c) {
-		// Reverse blame is excluded: ignoring has no defined meaning when
-		// walking towards descendants, matching C git and the documented
-		// contract of setIgnoreRevs. Blob and head candidates have no
-		// commit and are never ignored.
-		return c.sourceCommit != null && !(c instanceof ReverseCandidate)
-				&& ignoreRevs.contains(c.sourceCommit);
+		// Blob and head candidates have no commit and are never ignored.
+		return c.sourceCommit != null && ignoreRevs.contains(c.sourceCommit);
 	}
 
 	private boolean processMerge(Candidate n) throws IOException {

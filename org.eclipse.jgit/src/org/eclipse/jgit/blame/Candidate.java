@@ -14,6 +14,7 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Objects;
 
+import org.eclipse.jgit.blame.BlameResult.LineStatus;
 import org.eclipse.jgit.blame.ReverseWalk.ReverseCommit;
 import org.eclipse.jgit.diff.Edit;
 import org.eclipse.jgit.diff.EditList;
@@ -160,10 +161,9 @@ class Candidate {
 	 * child's retained regions are assumed to lie within the edits' B
 	 * ranges, which that call establishes. Used when the child's commit is
 	 * ignored. Regions the diff attributed to the child are
-	 * remapped positionally into this candidate's blob coordinates, inside
-	 * the edit that produced them, so the history search continues past the
-	 * ignored commit. Result lines with no corresponding line in this
-	 * candidate's blob (pure insertions by the child) stay on the child.
+	 * matched by content into this candidate's blob coordinates, so the history
+	 * search continues past the ignored commit. Result lines with no acceptable
+	 * match stay on the child.
 	 *
 	 * @param editList
 	 *            the edit list used by the preceding takeBlame.
@@ -174,48 +174,47 @@ class Candidate {
 		Region r = child.clearRegionList();
 		RegionList carried = new RegionList();
 		RegionList kept = new RegionList();
+		FingerprintMatcher matcher = new FingerprintMatcher(sourceText);
 		int eIdx = 0;
 
 		while (r != null) {
 			Region next = r.next;
 			r.next = null;
 
-			// Regions retained by the child lie inside the B range of
-			// exactly one edit. Both sequences ascend in source order,
-			// so a single forward scan locates the edit. Defensively,
-			// a region not covered by any edit cannot be remapped and
-			// stays on the child.
-			while (eIdx < editList.size()
-					&& editList.get(eIdx).getEndB() <= r.sourceStart) {
-				eIdx++;
-			}
+			for (int offset = 0; offset < r.length; offset++) {
+				int sourceLine = r.sourceStart + offset;
+				Region line = r.splitFirst(sourceLine, 1);
+				line.resultStart = r.resultStart + offset;
 
-			if (eIdx == editList.size()
-					|| editList.get(eIdx).getBeginB() > r.sourceStart) {
-				kept.append(r);
-			} else {
-				Edit e = editList.get(eIdx);
-				int lenA = e.getEndA() - e.getBeginA();
-				int offset = r.sourceStart - e.getBeginB();
-				if (offset >= lenA) {
-					// The parent has no line at this position of the
-					// edit; the child inserted the region. Blame stays
-					// on the child.
-					kept.append(r);
+				while (eIdx < editList.size()
+						&& editList.get(eIdx).getEndB() <= sourceLine) {
+					eIdx++;
+				}
+				if (eIdx == editList.size() || editList.get(eIdx)
+						.getBeginB() > sourceLine) {
+					// Retained regions normally lie within an edit. Keep
+					// defensive outliers unchanged rather than annotating
+					// them as a failed ignored match.
+					kept.append(line);
+					continue;
+				}
+
+				Edit edit = editList.get(eIdx);
+				int expected = FingerprintMatcher.expectedPosition(edit,
+						sourceLine);
+				int match = matcher.findMatch(child.sourceText, sourceLine,
+						expected);
+				if (match >= 0) {
+					line.sourceStart = match;
+					line.status = LineStatus.IGNORED;
+					line.previousCommit = sourceCommit;
+					line.previousPath = sourcePath.getPath();
+					carried.append(line);
 				} else {
-					int newStart = e.getBeginA() + offset;
-					int avail = e.getEndA() - newStart;
-					if (r.length > avail) {
-						// Only part of the region fits the parent's side
-						// of the edit; the excess stays blamed on the
-						// child.
-						carried.append(r.splitFirst(newStart, avail));
-						r.slideAndShrink(avail);
-						kept.append(r);
-					} else {
-						r.sourceStart = newStart;
-						carried.append(r);
-					}
+					line.status = LineStatus.UNBLAMABLE;
+					line.previousCommit = null;
+					line.previousPath = null;
+					kept.append(line);
 				}
 			}
 			r = next;
@@ -238,6 +237,13 @@ class Candidate {
 		private Region tail;
 
 		void append(Region n) {
+			if (tail != null
+					&& tail.resultStart + tail.length == n.resultStart
+					&& tail.sourceStart + tail.length == n.sourceStart
+					&& tail.canCoalesce(n)) {
+				tail.length += n.length;
+				return;
+			}
 			if (tail == null) {
 				head = n;
 			} else {
@@ -348,7 +354,8 @@ class Candidate {
 		// to report this region as a single region to the application,
 		// rather than in fragments.
 		if (aTail.resultStart + aTail.length == n.resultStart
-				&& aTail.sourceStart + aTail.length == n.sourceStart) {
+				&& aTail.sourceStart + aTail.length == n.sourceStart
+				&& aTail.canCoalesce(n)) {
 			aTail.length += n.length;
 			return aTail;
 		}

@@ -20,6 +20,7 @@ import java.util.Set;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.blame.BlameGenerator;
 import org.eclipse.jgit.blame.BlameResult;
+import org.eclipse.jgit.blame.BlameResult.LineStatus;
 import org.eclipse.jgit.junit.RepositoryTestCase;
 import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.ObjectId;
@@ -207,6 +208,10 @@ public class BlameGeneratorTest extends RepositoryTestCase {
 				assertEquals(3, generator.getResultEnd());
 				assertEquals(0, generator.getSourceStart());
 				assertEquals(3, generator.getSourceEnd());
+				assertEquals(LineStatus.IGNORED,
+						generator.getLineStatus());
+				assertEquals(c1, generator.getPreviousCommit());
+				assertEquals(FILE, generator.getPreviousPath());
 				assertFalse(generator.next());
 			}
 		}
@@ -229,19 +234,16 @@ public class BlameGeneratorTest extends RepositoryTestCase {
 			// blamed on the ignored commit.
 			assertEquals(c1, lines.getSourceCommit(0));
 			assertEquals(c2, lines.getSourceCommit(1));
+			assertEquals(LineStatus.UNBLAMABLE, lines.getLineStatus(1));
 			assertEquals(c1, lines.getSourceCommit(2));
 		}
 	}
 
 	@Test
 	public void testIgnoredCommitLineShift() throws Exception {
-		// Documents the exact-diff limitation of ignore-revs: lines are
-		// matched positionally inside each changed region, without the
-		// fuzzy matching C git applies. Here the ignored commit rewrites
-		// a 2-line region into 3 lines: the first two result lines map
-		// positionally onto the parent's lines, the third has no parent
-		// line and stays blamed on the ignored commit. A fuzzy matcher
-		// (planned follow-up) could map differently.
+		// Each changed line is matched independently by content. The first two
+		// lines share bigrams with their expected parent lines; the disjoint
+		// insertion has no acceptable match.
 		try (Git git = new Git(db)) {
 			writeTrashFile(FILE, join("alpha", "beta"));
 			git.add().addFilepattern(FILE).call();
@@ -255,21 +257,24 @@ public class BlameGeneratorTest extends RepositoryTestCase {
 			assertEquals(c1, lines.getSourceCommit(0));
 			assertEquals(c1, lines.getSourceCommit(1));
 			assertEquals(c2, lines.getSourceCommit(2));
+			assertEquals(LineStatus.IGNORED, lines.getLineStatus(0));
+			assertEquals(LineStatus.IGNORED, lines.getLineStatus(1));
+			assertEquals(LineStatus.UNBLAMABLE, lines.getLineStatus(2));
 		}
 	}
 
 	@Test
 	public void testIgnoreConsecutiveCommits() throws Exception {
 		try (Git git = new Git(db)) {
-			writeTrashFile(FILE, join("one"));
+			writeTrashFile(FILE, join("content"));
 			git.add().addFilepattern(FILE).call();
 			RevCommit c1 = git.commit().setMessage("create file").call();
 
-			writeTrashFile(FILE, join("two"));
+			writeTrashFile(FILE, join("  content"));
 			git.add().addFilepattern(FILE).call();
 			RevCommit c2 = git.commit().setMessage("first rewrite").call();
 
-			writeTrashFile(FILE, join("three"));
+			writeTrashFile(FILE, join("\tcontent"));
 			git.add().addFilepattern(FILE).call();
 			RevCommit c3 = git.commit().setMessage("second rewrite").call();
 
@@ -280,6 +285,7 @@ public class BlameGeneratorTest extends RepositoryTestCase {
 			// Blame cascades through both ignored commits to the first
 			// non-ignored ancestor.
 			assertEquals(c1, lines.getSourceCommit(0));
+			assertEquals(LineStatus.IGNORED, lines.getLineStatus(0));
 		}
 	}
 
@@ -293,6 +299,7 @@ public class BlameGeneratorTest extends RepositoryTestCase {
 			BlameResult lines = blame(Collections.singleton(c1));
 			// There is no earlier revision to pass blame to.
 			assertEquals(c1, lines.getSourceCommit(0));
+			assertEquals(LineStatus.NORMAL, lines.getLineStatus(0));
 		}
 	}
 
@@ -324,8 +331,11 @@ public class BlameGeneratorTest extends RepositoryTestCase {
 
 			BlameResult lines = blame(Collections.singleton(m));
 			assertEquals(c2, lines.getSourceCommit(0));
+			assertEquals(LineStatus.NORMAL, lines.getLineStatus(0));
 			assertEquals(c1, lines.getSourceCommit(1));
+			assertEquals(LineStatus.NORMAL, lines.getLineStatus(1));
 			assertEquals(c3, lines.getSourceCommit(2));
+			assertEquals(LineStatus.NORMAL, lines.getLineStatus(2));
 			// The merge-only line exists in neither parent and stays
 			// blamed on the ignored merge.
 			assertEquals(m, lines.getSourceCommit(3));
@@ -354,15 +364,69 @@ public class BlameGeneratorTest extends RepositoryTestCase {
 				BlameResult lines = BlameResult.create(generator);
 				lines.computeAll();
 				for (int i = 0; i < 5; i++) {
-					assertEquals(c1, lines.getSourceCommit(i));
-					assertEquals(FILE, lines.getSourcePath(i));
+					if (i == 1) {
+						assertEquals(c2, lines.getSourceCommit(i));
+						assertEquals(LineStatus.UNBLAMABLE,
+								lines.getLineStatus(i));
+					} else {
+						assertEquals(c1, lines.getSourceCommit(i));
+						assertEquals(FILE, lines.getSourcePath(i));
+					}
 				}
 			}
 		}
 	}
 
 	@Test
-	public void testReverseBlameUnaffectedByIgnoreRevs() throws Exception {
+	public void testIgnoredCommitMatchesCrossedLinesIndependently()
+			throws Exception {
+		try (Git git = new Git(db)) {
+			writeTrashFile(FILE,
+					join("left alpha content", "right beta content"));
+			git.add().addFilepattern(FILE).call();
+			RevCommit c1 = git.commit().setMessage("create file").call();
+
+			writeTrashFile(FILE,
+					join("RIGHT BETA CONTENT!", "LEFT ALPHA CONTENT!"));
+			git.add().addFilepattern(FILE).call();
+			RevCommit c2 = git.commit().setMessage("swap and reformat").call();
+
+			BlameResult lines = blame(Collections.singleton(c2));
+			assertEquals(c1, lines.getSourceCommit(0));
+			assertEquals(1, lines.getSourceLine(0));
+			assertEquals(c1, lines.getSourceCommit(1));
+			assertEquals(0, lines.getSourceLine(1));
+			assertEquals(LineStatus.IGNORED, lines.getLineStatus(0));
+			assertEquals(LineStatus.IGNORED, lines.getLineStatus(1));
+		}
+	}
+
+	@Test
+	public void testIgnoredStatusSurvivesOrdinaryBlameWalk()
+			throws Exception {
+		try (Git git = new Git(db)) {
+			writeTrashFile(FILE, join("alpha content"));
+			git.add().addFilepattern(FILE).call();
+			RevCommit origin = git.commit().setMessage("create file").call();
+
+			writeTrashFile("other.txt", "other\n");
+			git.add().addFilepattern("other.txt").call();
+			RevCommit parent = git.commit().setMessage("unrelated").call();
+
+			writeTrashFile(FILE, join("  alpha content"));
+			git.add().addFilepattern(FILE).call();
+			RevCommit ignored = git.commit().setMessage("reformat").call();
+
+			BlameResult lines = blame(Collections.singleton(ignored));
+			assertEquals(origin, lines.getSourceCommit(0));
+			assertEquals(LineStatus.IGNORED, lines.getLineStatus(0));
+			assertEquals(parent, lines.getPreviousCommit(0));
+			assertEquals(FILE, lines.getPreviousPath(0));
+		}
+	}
+
+	@Test
+	public void testReverseBlameHonorsIgnoreRevs() throws Exception {
 		try (Git git = new Git(db)) {
 			writeTrashFile(FILE, join("alpha", "beta"));
 			git.add().addFilepattern(FILE).call();
@@ -372,15 +436,18 @@ public class BlameGeneratorTest extends RepositoryTestCase {
 			git.add().addFilepattern(FILE).call();
 			RevCommit c2 = git.commit().setMessage("reformat").call();
 
-			// Ignoring has no effect on reverse blame, matching C git.
-			BlameResult plain = reverseBlame(c1, c2, null);
-			BlameResult ignoring = reverseBlame(c1, c2,
+			writeTrashFile(FILE, join("    alpha", "    beta"));
+			git.add().addFilepattern(FILE).call();
+			RevCommit c3 = git.commit().setMessage("reformat again").call();
+
+			BlameResult plain = reverseBlame(c1, c3, null);
+			BlameResult ignoring = reverseBlame(c1, c3,
 					Collections.singleton(c2));
 			for (int i = 0; i < 2; i++) {
-				assertEquals(plain.getSourceCommit(i),
-						ignoring.getSourceCommit(i));
-				assertEquals(plain.getSourceLine(i),
-						ignoring.getSourceLine(i));
+				assertEquals(c2, plain.getSourceCommit(i));
+				assertEquals(c3, ignoring.getSourceCommit(i));
+				assertEquals(LineStatus.IGNORED,
+						ignoring.getLineStatus(i));
 			}
 		}
 	}
@@ -454,13 +521,13 @@ public class BlameGeneratorTest extends RepositoryTestCase {
 			git.add().addFilepattern(FILE).call();
 			git.commit().setMessage("delete first").call();
 
-			// Only the second of the two rewritten lines survives. Its
-			// position within the ignored commit's edit is past the
-			// parent's side of the edit, so it has no positional
-			// counterpart and must stay blamed on the ignored commit,
-			// not be mapped onto a parent line it never matched.
+			// Only the second rewritten line survives. It shares "nd" with the
+			// nearby parent line "end", so content similarity wins over its
+			// position in the edit.
 			BlameResult lines = blame(Collections.singleton(c2));
-			assertEquals(c2, lines.getSourceCommit(0));
+			assertEquals(c1, lines.getSourceCommit(0));
+			assertEquals(1, lines.getSourceLine(0));
+			assertEquals(LineStatus.IGNORED, lines.getLineStatus(0));
 			assertEquals(c1, lines.getSourceCommit(1));
 		}
 	}
@@ -532,12 +599,9 @@ public class BlameGeneratorTest extends RepositoryTestCase {
 			// Line 5 was modified by main only; the merge left it alone,
 			// so ignoring the merge must not steal it from main.
 			assertEquals(c2, lines.getSourceCommit(4));
-			// Line 3 maps positionally onto the first parent's unmodified
-			// line and continues to the base. (C git instead keeps it on
-			// the merge: its fingerprint heuristic finds the contents too
-			// dissimilar; without fingerprints the positional mapping is
-			// this implementation's documented behavior.)
-			assertEquals(c0, lines.getSourceCommit(2));
+			// The merge-only rewrite has no similar line in either parent.
+			assertEquals(m, lines.getSourceCommit(2));
+			assertEquals(LineStatus.UNBLAMABLE, lines.getLineStatus(2));
 			assertEquals(c0, lines.getSourceCommit(0));
 			assertEquals(c0, lines.getSourceCommit(1));
 			assertEquals(c0, lines.getSourceCommit(3));
